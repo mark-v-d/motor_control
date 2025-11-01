@@ -50,7 +50,7 @@ namespace motion_ns {
 	float Iset[2];
 	float limit[2];
 	uint32_t digout;
-	uint32_t new_data;
+	uint32_t new_data=0;
     };
 };
 

@@ -90,7 +90,7 @@ public:
 	    0;
     }
 
-    auto compute(long period) {
+    auto compute(long) {
 	double SCALE=*scale;
 	int32_t pos_fb_i=int32_t(*pos_fb*SCALE);
 	*debug_fb=pos_fb_i;
@@ -139,7 +139,7 @@ public:
 
 std::vector<absolute_index_t*> state;
 
-static void compute(void *p, long period)
+static void compute(void*, long period)
 {
     for(auto x: state)
 	x->compute(period);
@@ -153,7 +153,6 @@ RTAPI_MP_INT(count, "number of controllers");
 extern "C" int rtapi_app_main(void)
 {
     int r = 0;
-    int i;
     comp_id = hal_init("absolute_index");
     if(comp_id < 0)
 	return comp_id;

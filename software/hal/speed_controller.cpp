@@ -67,7 +67,7 @@ class speed_voltage_t {
     std::array<int32_t,90> pos_buf;
     std::array<double,90> I_buf;
     std::array<double,90> V_buf;
-    int pos_idx;
+    size_t pos_idx;
     double measured_speed;
 
 public:
@@ -197,7 +197,7 @@ public:
 
 std::vector<speed_voltage_t*> state;
 
-static void compute(void *p, long period)
+static void compute(void *, long period)
 {
     for(auto x: state)
 	x->compute(period);
@@ -211,7 +211,6 @@ RTAPI_MP_INT(count, "number of controllers");
 extern "C" int rtapi_app_main(void)
 {
     int r = 0;
-    int i;
     comp_id = hal_init("speed_controller");
     if(comp_id < 0)
 	return comp_id;

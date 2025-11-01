@@ -28,7 +28,7 @@ struct __attribute__ ((__packed__)) ipv4_header_t {
 	uint8_t *buf=reinterpret_cast<uint8_t*>(this);
 	ipv4_checksum=0;
 	uint32_t c=0;
-	for(int i=0; i<sizeof(*this); i++) {
+	for(size_t i=0; i<sizeof(*this); i++) {
 	    if(i&1)
 		c+=buf[i]<<8;
 	    else
@@ -73,7 +73,7 @@ struct __attribute__ ((__packed__)) udp_header_t {
 	uint8_t *buf=reinterpret_cast<uint8_t*>(this);
 	checksum=0;
 	uint32_t c=0;
-	for(int i=0; i<sizeof(*this); i++) {
+	for(size_t i=0; i<sizeof(*this); i++) {
 	    if(i&1)
 		c+=buf[i]<<8;
 	    else

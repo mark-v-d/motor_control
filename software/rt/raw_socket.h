@@ -38,7 +38,7 @@ public:
 	/* Get the index of the interface to send on */
 	char ifName[IFNAMSIZ];
 	memset(ifName,0,sizeof(ifName));
-	strncpy(ifName,name,sizeof(ifName));
+	strncpy(ifName,name,sizeof(ifName)-1);
 
 	int sockopt;
 	if(setsockopt(rxs, SOL_SOCKET, SO_REUSEADDR,&sockopt,sizeof sockopt)<0)

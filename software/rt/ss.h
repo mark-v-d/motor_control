@@ -88,7 +88,7 @@ public:
 	output_t output=C*state+D*input;
 	state=A*state+B*input;
 	auto limited=output;
-	for(int i=0; i<outputs; i++) {
+	for(size_t i=0; i<outputs; i++) {
 	    if(output(i,0)>limit(i,0))
 		limited(i,0)=limit(i,0);
 	    else if(output(i,0)<-limit(i,0))

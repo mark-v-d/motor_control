@@ -159,13 +159,13 @@ struct comp_state {
 
 std::vector<comp_state*> state;
 
-static void send(void *p, long period)
+static void send(void *, long)
 {
-    for(int i=0; i<state.size(); i++) {
+    for(size_t i=0; i<state.size(); i++) {
 	std::array<uint8_t,4> ip{192,168,0,uint8_t(i+1)};
-	auto s=*state[i];
 	if((*state[i]->unconfigured)) {
 	    config_ns::to_drive d{
+		.new_data=0,
 		.led=0,
 		.encoder=int(*state[i]->encoder),
 		.poles=int(*state[i]->poles),
@@ -174,7 +174,7 @@ static void send(void *p, long period)
 		.current_I=float(*state[i]->I),
 		.current_L=float(*state[i]->L),
 		.overvoltage=float(*state[i]->overvoltage),
-		.overcurrent=float(*state[i]->overcurrent)
+		.overcurrent=float(*state[i]->overcurrent),
 	    };
 	    skt.send(config_ns::send_t(skt, mac[i], ip, d));
 	    continue;
@@ -199,7 +199,7 @@ static void send(void *p, long period)
     }
 }
 
-static void sync(void *p, long period)
+static void sync(void *, long period)
 {
     static struct timespec timestamp{0,0};
     if(!timestamp.tv_sec) {
@@ -259,7 +259,6 @@ RTAPI_MP_ARRAY_STRING(names, 16, "mac addresses of etherdrives");
 extern "C" int rtapi_app_main(void)
 {
     int r = 0;
-    int i;
     comp_id = hal_init("etherdrive");
     if(comp_id < 0)
 	return comp_id;
@@ -273,13 +272,13 @@ extern "C" int rtapi_app_main(void)
 	std::array<unsigned,6> d;
 	char na[100];
 	strcpy(na,names[i]);
-	if(sscanf(na,"%x:%x:%x:%x:%x:%x:%x",
+	if(sscanf(na,"%x:%x:%x:%x:%x:%x",
 	    &d[0],&d[1],&d[2],&d[3],&d[4],&d[5])!=6
 	) {
 	    rtapi_print_msg(RTAPI_MSG_ERR, "invalid mac address: %s",names[i]);
 	    return -EINVAL;
 	};
-	for(int j=0; j<d.size(); j++) {
+	for(size_t j=0; j<d.size(); j++) {
 	    if(d[j]>255) {
 		rtapi_print_msg(RTAPI_MSG_ERR, "invalid mac address: %s",
 		    names[i]);

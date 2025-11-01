@@ -153,7 +153,7 @@ struct comp_state {
 
 std::vector<comp_state*> state;
 
-static void compute(void *p, long period)
+static void compute(void*, long)
 {
     for(auto x: state)
 	x->compute();
@@ -167,7 +167,6 @@ RTAPI_MP_INT(count, "number of controllers");
 extern "C" int rtapi_app_main(void)
 {
     int r = 0;
-    int i;
     comp_id = hal_init("statespace_3");
     if(comp_id < 0)
 	return comp_id;
