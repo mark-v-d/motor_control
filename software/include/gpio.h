@@ -94,6 +94,21 @@ public:
     void toggle(void) { port[PORT].OMR=0x10001<<PIN; }
 };
 
+template <int PORT, int PIN>
+class open_drain_output:public pin<PORT,PIN>
+{
+public:
+    int operator=(int i) {
+	if(i)
+	    this->set(XMC_GPIO_MODE_INPUT_PULL_UP);
+	else {
+	    port[PORT].OMR=0x10000<<PIN;
+	    this->set(XMC_GPIO_MODE_OUTPUT_OPEN_DRAIN);
+	}
+	return i;
+    }
+};
+
 }
 
 

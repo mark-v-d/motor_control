@@ -35,7 +35,7 @@ struct comp_state {
     // input pins
     hal_float_t *Iset[2];
     hal_bit_t *enable;
-    hal_bit_t *digout[2];
+    hal_bit_t *digout[10];
     hal_u32_t *encoder;
     hal_u32_t *poles;
     hal_float_t *angle_offset;
@@ -61,7 +61,7 @@ struct comp_state {
     hal_u32_t *drive_rx;
     hal_s32_t *timer_delta;
     hal_s32_t *dt;
-    hal_bit_t *digin[2];
+    hal_bit_t *digin[8];
     hal_u32_t *digin_all;
     hal_bit_t *unconfigured;
     hal_float_t *vthermistor;
@@ -107,8 +107,22 @@ struct comp_state {
 	    !pin(HAL_OUT,"timer_delta", &timer_delta) &&
 	    !pin(HAL_IN,"digout-0", &digout[0]) &&
 	    !pin(HAL_IN,"digout-1", &digout[1]) &&
+	    !pin(HAL_IN,"digout-2", &digout[2]) &&
+	    !pin(HAL_IN,"digout-3", &digout[3]) &&
+	    !pin(HAL_IN,"digout-4", &digout[4]) &&
+	    !pin(HAL_IN,"digout-5", &digout[5]) &&
+	    !pin(HAL_IN,"digout-6", &digout[6]) &&
+	    !pin(HAL_IN,"digout-7", &digout[7]) &&
+	    !pin(HAL_IN,"digout-8", &digout[8]) &&
+	    !pin(HAL_IN,"digout-9", &digout[9]) &&
 	    !pin(HAL_OUT,"digin-0", &digin[0]) &&
 	    !pin(HAL_OUT,"digin-1", &digin[1]) &&
+	    !pin(HAL_OUT,"digin-2", &digin[2]) &&
+	    !pin(HAL_OUT,"digin-3", &digin[3]) &&
+	    !pin(HAL_OUT,"digin-4", &digin[4]) &&
+	    !pin(HAL_OUT,"digin-5", &digin[5]) &&
+	    !pin(HAL_OUT,"digin-6", &digin[6]) &&
+	    !pin(HAL_OUT,"digin-7", &digin[7]) &&
 	    !pin(HAL_OUT,"digin-all", &digin_all) &&
 	    !pin(HAL_OUT,"unconfigured", &unconfigured) &&
 	    !pin(HAL_OUT,"vthermistor", &vthermistor) &&
@@ -142,8 +156,8 @@ struct comp_state {
 	*encoder_invalid=buffer.encoder_invalid;
 	*encoder_missing=buffer.encoder_missing;
 	*timer_delta=buffer.timer_delta;
-	*digin[0]=!(buffer.digin&1);
-	*digin[1]=!((buffer.digin>>1)&1);
+	for(size_t j=0; j<8; j++)
+	    *digin[j]=(buffer.digin>>j)&1;
 	*digin_all=buffer.digin;
 	*dt=buffer.timer_error;
 	*drive_rx=buffer.counter;
@@ -187,7 +201,9 @@ static void send(void *p, long period)
 	    float(*state[i]->limit[0]),
 	    float(*state[i]->limit[1])
 	};
-	uint32_t dout=*state[i]->digout[0] | (*state[i]->digout[1]<<1);
+	uint32_t dout=0;
+	for(size_t j=0; j<10; j++)
+	    dout|=(*state[i]->digout[j])<<j;
 	if(*state[i]->enable)
 	    dout|=motion_ns::to_drive::DRIVE_ENABLE;
 	skt.send(motion_ns::send_t(skt, mac[i], ip, I, limit, dout));

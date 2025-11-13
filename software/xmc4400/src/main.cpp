@@ -2,9 +2,6 @@
     PQ23,
 	30.5mH, 7.5 Ohm @ 400Hz u->v, w open
 	23.0mH, 5.2 Ohm @ 400Hz u->v+w
-
-    FIXME:
-	Allow a default state for digout when lock is lost.
 */
 #include "vadc.h"
 
@@ -203,8 +200,16 @@ extern "C" void CCU80_2_IRQHandler(void)
 
     float Vservo=rx_data[2]*scale_Vservo+1e-6;
 
-    RELAY0=drive_io->digout&1;
-    RELAY1=drive_io->digout&2;
+    RELAY0=locked && (drive_io->digout&0x100);
+    RELAY1=locked && (drive_io->digout&0x200);
+    IO0=!(drive_io->digout&0x01);
+    IO1=!(drive_io->digout&0x02);
+    IO2=!(drive_io->digout&0x04);
+    IO3=!(drive_io->digout&0x08);
+    IO4=!(drive_io->digout&0x10);
+    IO5=!(drive_io->digout&0x20);
+    IO6=!(drive_io->digout&0x40);
+    IO7=!(drive_io->digout&0x80);
     enable=drive_io->digout&drive_io->DRIVE_ENABLE;
     overcurrent_latch&=enable;
     bool overvoltage=Vservo>drive_config->overvoltage;
@@ -236,7 +241,7 @@ extern "C" void CCU80_2_IRQHandler(void)
     angle+=angle_offset;
     if(angle_override!=0.0f)
 	angle=angle_override;
-    IO0=report.position==position;
+    report.position==position;
     report.position=position;
     report.index=encoder->index();
     report.angle=angle;
@@ -249,7 +254,6 @@ extern "C" void CCU80_2_IRQHandler(void)
 	    clarke[1]*float(rx_data[1])+
 	    clarke[2]*float(rx_data[3]));
     overcurrent_latch|=abs(Istator)>drive_config->overcurrent;
-    IO7=overcurrent_latch;
     auto rotate=std::polar(1.0f, angle);
     auto Irotor=rotate*Istator;
     auto Vrotor=Kcurrent.compute(setpoint-Irotor, Vservo);
@@ -278,15 +282,15 @@ extern "C" void CCU80_2_IRQHandler(void)
     report.offset=(0xffff&adc::vadc.G[0].RES[1]);
     report.ADC[0]=(0xffff&adc::vadc.G[0].RES[0])-report.offset;
     report.ADC[1]=(0xffff&adc::vadc.G[1].RES[0])-report.offset;
-    report.digin=IO1 | (IO2<<1)
-	| (encoder->get_age()<<2)
+    report.digin=
+	IO0 | (IO1<<1) | (IO2<<2) | (IO3<<3) | (IO4<<4) | (IO5<<5) | (IO6<<6) | (IO7<<7)
+	// | (encoder->get_age()<<2)
 	| (enable? drive_io->DRIVE_ENABLE:0)
 	| (overvoltage? drive_io->OVERVOLTAGE:0)
 	| (overcurrent_latch? drive_io->OVERCURRENT:0);
     if(locked && subsample==0) {
 	itm.PORT[0].u8=(trace_info|=0x80);
 	static int32_t old_pos;
-	IO3=old_pos==report.position;
 	drive_io->new_data=0;
 	drive_io.transmit(&eth0,report);
 	report.counter++;
@@ -352,13 +356,18 @@ int main()
     ENC_5V=0; ENC_5V.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     ENC_12V=0; ENC_12V.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     ENC_DIR=0; ENC_DIR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO7=0; IO7.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO0=0; IO0.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO1.set(XMC_GPIO_MODE_INPUT_PULL_UP);
-    IO2.set(XMC_GPIO_MODE_INPUT_PULL_UP);
+
+    auto io=XMC_GPIO_MODE_INPUT_PULL_UP;
+    IO0=1; IO0.set(io);
+    IO1=1; IO1.set(io);
+    IO2=1; IO2.set(io);
+    IO3=1; IO3.set(io);
+    IO4=1; IO4.set(io);
+    IO5=1; IO5.set(io);
+    IO6=1; IO6.set(io);
+    IO7=1; IO7.set(io);
     RELAY0=0; RELAY0.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     RELAY1=0; RELAY1.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO3=0; IO3.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     COPRO_POWER=0; COPRO_POWER.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     ENC_DDIR=0; ENC_DDIR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     ENC_CDIR=0; ENC_CDIR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
