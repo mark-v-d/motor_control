@@ -80,14 +80,14 @@ static gpio::pin<0,0> COPRO_RXD;
 static gpio::pin<0,1> COPRO_TXD;
 static gpio::output<0,10> COPRO_POWER;
 
-static gpio::output<1,13> IO0;
-static gpio::output<1,0> IO1;
-static gpio::output<1,9> IO2;
-static gpio::output<1,8> IO3;
-static gpio::output<1,7> IO4;
-static gpio::output<1,6> IO5;
-static gpio::output<3,5> IO6;
-static gpio::output<3,4> IO7;
+static gpio::open_drain_output<1,13> IO0;
+static gpio::open_drain_output<1,0> IO1;
+static gpio::open_drain_output<1,9> IO2;
+static gpio::open_drain_output<1,8> IO3;
+static gpio::open_drain_output<1,7> IO4;
+static gpio::open_drain_output<1,6> IO5;
+static gpio::open_drain_output<3,5> IO6;
+static gpio::open_drain_output<3,4> IO7;
 
 static gpio::output<3,2> RELAY0;
 static gpio::output<3,1> RELAY1;

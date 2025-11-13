@@ -37,6 +37,7 @@ loadrt motmod base_period_nsec=222222 servo_period_nsec=222222 num_joints=2
 loadrt etherdrive device=eth1 names=c2:00:93:15:0d:00,c2:80:12:1c:0d:00
 loadrt statespace_3 count=2
 loadrt absolute_index count=2
+loadrt hal_parport cfg="0x378"
 
 # pin aliases
 # param aliases
@@ -149,6 +150,23 @@ addf statespace_3.compute servo-thread
 addf etherdrive.send servo-thread
 addf motion-command-handler servo-thread
 addf motion-controller servo-thread
+addf parport.read-all servo-thread
+addf parport.write-all servo-thread
+
+# parport.0.pin-02-out	-> 101 FAN kast
+# parport.0.pin-03-out	-> 104 K2 (unused) Koelpomp?
+# parport.0.pin-04-out	-> 105 waylube pump
+# parport.0.pin-05-out	-> 106 VFD power
+# etherdrive.1.digout-9 -> 110V enable ^^^^
+# etherdrive.1.digout-8 -> coolant?
+# etherdrive.1.in-0	-> JOG 1/100
+# etherdrive.1.in-1	-> JS down
+# etherdrive.1.in-2	-> JOG 1/1
+# etherdrive.1.in-3	-> JS up
+# etherdrive.1.in-4	-> POT switch
+# etherdrive.1.in-5	-> SPINDLE handle
+# etherdrive.1.in-6	-> SPINDLE L/R
+# etherdrive.1.in-7	-> POWER ON
 
 #
 #
@@ -173,8 +191,6 @@ net J1:pos-index absolute_index.1.position-out => statespace_3.1.in-0
 net J1:pos-joint joint.1.pos-fb => absolute_index.1.pos-fb
 net J1:home absolute_index.1.home => halui.joint.1.home
 net J1:is-homed halui.joint.1.is-homed => absolute_index.1.is-homed
-
-net coolant iocontrol.0.coolant-mist => etherdrive.0.digout-0 etherdrive.0.digout-1 
 
 loadrt logic count=1 personality=0x1203
 addf logic.0 servo-thread
