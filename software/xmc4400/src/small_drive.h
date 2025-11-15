@@ -27,11 +27,10 @@ uint32_t get_timestamp();
 
 #include "gpio.h"
 
-static gpio::output<3,6> LED0; // TRACED3
-static gpio::output<4,0> LED1; // TRACED2
-static gpio::output<4,1> LED2; // TRACED1
-static gpio::output<1,15> LED3; // TRACED0
-static gpio::output<2,14> TRACECLK;
+static gpio::output<0,7> LED0;
+static gpio::output<0,11> LED1;
+static gpio::output<0,4> LED2;
+static gpio::output<0,2> LED3;
 
 static gpio::pin<2,1> CLK_RMII;
 static gpio::pin<0,1> CRS_DV;
@@ -45,60 +44,36 @@ static gpio::pin<2,9> TXD1;
 static gpio::pin<2,5> TX_EN;
 static gpio::output<1,0> ETH_RESET;
 static gpio::output<0,9> SUPPLY_VOLTAGE;
-static hrpwm0::out<0,6> FAN;
-static gpio::pin<2,1> TRACESWO;
 
 
-static hrpwm0::out<0,5> HBL0_HR;
-static hrpwm0::out<0,2> HBH0_HR;
-static hrpwm0::out<0,8> HBL1_HR;
-static hrpwm0::out<0,7> HBH1_HR;
-static hrpwm0::out<0,3> HBL2_HR;
-static hrpwm0::out<0,4> HBH2_HR;
+static gpio::output<0,10> HB_EN;
+static hrpwm0::out<0,5> HB0_HR;
+static gpio::output<0,3> HB1_HR;
+static gpio::output<0,6> HB2_HR;
 
-//static gpio::output<0,10> HBEN;
-
-static gpio::output<1,2> ENC_5V;
-static gpio::output<1,3> ENC_12V;
-static gpio::output<1,10> ENC_DIR;
+static gpio::output<0,8> ENC_5V;
+static gpio::output<1,9> ENC_12V;
+static gpio::output<1,15> ENC_DIR;
 static gpio::pin<1,5> ENC_TXD;
 static gpio::pin<1,4> ENC_RXD;
-//static gpio::pin<0,0> ENC_RXD2;
-static gpio::output<1,1> ENC_CLK;
 
 static gpio::pin<14,7> ENC_SIN;
-static gpio::pin<14,12> ENC_SIN_A;
+static gpio::pin<14,14> ENC_SIN_A;
 static gpio::pin<14,6> ENC_COS;
 
-static gpio::output<5,7> ENC_DDIR; // sub-d9
-static gpio::output<2,6> ENC_CDIR;
+static gpio::pin<0,0> ENC_RXD2;
 static gpio::pin<1,3> ENC_A;
 static gpio::pin<1,2> ENC_B;
 static gpio::pin<1,1> ENC_Z;
 
-static gpio::pin<0,0> COPRO_RXD;
-static gpio::pin<0,1> COPRO_TXD;
-static gpio::output<0,10> COPRO_POWER;
+static gpio::pin<14,0> CUR0;
+static gpio::pin<14,8> CUR1;
+static gpio::pin<14,4> CUR2;
 
-static gpio::output<1,13> IO0;
-static gpio::output<1,0> IO1;
-static gpio::output<1,9> IO2;
-static gpio::output<1,8> IO3;
-static gpio::output<1,7> IO4;
-static gpio::output<1,6> IO5;
-static gpio::output<3,5> IO6;
-static gpio::output<3,4> IO7;
+/*
+    CUR2	connected to load output of VFD.
 
-static gpio::output<3,2> RELAY0;
-static gpio::output<3,1> RELAY1;
-
-static gpio::pin<14,0> AN_IN0;
-static gpio::pin<14,1> AN_IN1;
-static gpio::pin<14,2> AN_IN2;
-static gpio::pin<14,3> AN_IN3;
-static gpio::pin<14,4> AN_IN4;
-static gpio::pin<14,5> AN_IN5;
-static gpio::pin<14,13> TPOWER;
+*/
 
 using namespace std::chrono_literals;
 

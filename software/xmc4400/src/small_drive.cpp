@@ -25,9 +25,7 @@ using std::abs;
 using C=std::complex<float>;
 
 std::tuple hr_out{
-    hrpwm0::half_bridge(HBH0_HR,HBL0_HR),
-    hrpwm0::half_bridge(HBH1_HR,HBL1_HR),
-    hrpwm0::half_bridge(HBH2_HR,HBL2_HR)
+    hrpwm0::center_aligned(HB0_HR)
 };
 
 std::atomic<uint32_t> sleep_counter(0);
@@ -42,82 +40,9 @@ udp_struct<motion_ns::to_drive,motion_ns::to_host> drive_io
 udp_struct<config_ns::to_drive,config_ns::to_host> drive_config
     __attribute__((section ("ETH_RAM")));
 
-std::array<int16_t,16> rx_data;
-C Iset;
-
-constexpr float current_scale=27.5/2048;
-
-constexpr std::array<C,3> clarke{
-    1.0f,
-    -0.5f+0.5if*sqrt(3.0f),
-    -0.5f-0.5if*sqrt(3.0f)
-};
-
-inline auto space_vector_mapping(C Vstator)
-{
-    std::array<float,3> out;
-
-    if( (out[0]=imag(-clarke[2]*Vstator))>=0 &&
-	(out[1]=imag( clarke[0]*Vstator))>=0
-    ) {
-	out[2]=0;
-    } else if(
-	(out[1]=imag(-clarke[1]*Vstator))>=0 &&
-	(out[2]=imag( clarke[2]*Vstator))>=0
-    ) {
-	out[0]=0;
-    } else {
-	out[0]=imag( clarke[1]*Vstator);
-	out[1]=0;
-	out[2]=imag(-clarke[0]*Vstator);
-    }
-    return std::tuple_cat(out);
-}
-
-class complex_PI {
-    C limit=0;
-    C integrator;
-    float P=0.2;
-    float I=5e-3;
-    float L=1;
-public:
-
-    C compute(C error,float voltage) {
-	if(voltage<=10.0f) {
-	    integrator=0;
-	    return 0;
-	}
-	auto result=(P*error+integrator)/voltage;
-	integrator+=I*error;
-
-	C limited{
-	    abs(real(result))>real(limit)?
-		std::copysign(real(limit),real(result)): real(result),
-	    abs(imag(result))>imag(limit)?
-		std::copysign(imag(limit),imag(result)): imag(result)
-	};
-
-	if(result!=limited) {
-	    auto correction=limited-result;
-	    integrator+=correction*L;
-	}
-	return limited;
-    }
-
-    void set_limit(C l) { limit=l; }
-    void set_gain(float p, float i, float l) { P=p; I=i; L=l; }
-    void reset() { integrator=0; }
-};
-
-complex_PI Kcurrent;
-
 static volatile int subsample;
 
 motion_ns::to_host report;
-C override=0;
-C limit{0.44, 0.8};
-float angle_offset=0;
-float angle_override=0;
 
 std::atomic<int> spinlock;
 class locker_t {
@@ -152,8 +77,6 @@ extern "C" void CCU80_2_IRQHandler(void)
     static uint8_t trace_info;
     static bool overcurrent_latch=false;
 
-    constexpr char data=0x05a;
-    itm.PORT[0].u8=trace_info=subsample;
     if(subsample==1) {
 	auto t=syncer.sync(&eth0,50ns,sync_Kp,sync_Ki,20us);
 	report.timer_delta=t/1ns;
@@ -163,13 +86,25 @@ extern "C" void CCU80_2_IRQHandler(void)
     if(++subsample>3)
 	subsample=0;
 
-    RELAY0=drive_io->digout&1;
-    RELAY1=drive_io->digout&2;
+    DAC->DAC0DATA=drive_io->Iset[0];	// 0..10V pin 9
+    HB_EN=!(drive_io->digout&0x01);	// pin 4 VFD-RES
+    HB1_HR=!(drive_io->digout&0x02);	// pin 5 VFD-STF (forward)
+    HB2_HR=!(drive_io->digout&0x04);	// pin 6 VFD-STR (reverse)
+    LED0=!(drive_io->digout&0x08);
+    LED1=!(drive_io->digout&0x10);
+    LED2=!(drive_io->digout&0x20);
+    LED3=!(drive_io->digout&0x40);
+
+
+    report.Irotor[0]=(0xffff&adc::vadc.G[0].RES[1]); // pin 7 0..10V load
+
+    report.tpower=(0xffff&adc::vadc.G[1].RES[1]); // CUR1
+    report.ADC[0]=(0xffff&adc::vadc.G[0].RES[0])-report.offset;
+    report.ADC[1]=(0xffff&adc::vadc.G[1].RES[0])-report.offset;
 
     if(locked && subsample==0) {
 	itm.PORT[0].u8=(trace_info|=0x80);
 	static int32_t old_pos;
-	IO3=old_pos==report.position;
 	drive_io->new_data=0;
 	drive_io.transmit(&eth0,report);
 	report.counter++;
@@ -184,9 +119,7 @@ extern "C" void CCU80_2_IRQHandler(void)
 
 extern "C" void VADC0_G0_0_IRQHandler(void)
 {
-    LED3=0;
     vadc.G[0].REFCLR=vadc.G[0].REFLAG;
-    LED3=1;
 }
 
 /* Need to modify startup_XMC... for this to work,
@@ -211,8 +144,7 @@ extern "C" void Default_Handler(void)
 
 volatile uint32_t counter, led, txd=-1, hrpwm_status;
 volatile int init_enable=0;
-
-auto fan_timer=hrpwm0::center_aligned(FAN);
+volatile uint32_t dac=0;
 
 void init_adc(void);
 volatile int trap_enable=0;
@@ -220,41 +152,20 @@ int main()
 {
     SystemCoreClockUpdate();
     ETH_RESET=1; ETH_RESET.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    CLK_RMII.set(XMC_GPIO_HWCTRL_DISABLED);
     ENC_5V=0; ENC_5V.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     ENC_12V=0; ENC_12V.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     ENC_DIR=0; ENC_DIR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO7=0; IO7.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO0=0; IO0.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO1.set(XMC_GPIO_MODE_INPUT_PULL_UP);
-    IO2.set(XMC_GPIO_MODE_INPUT_PULL_UP);
-    RELAY0=0; RELAY0.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    RELAY1=0; RELAY1.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    IO3=0; IO3.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    COPRO_POWER=0; COPRO_POWER.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    ENC_DDIR=0; ENC_DDIR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    ENC_CDIR=0; ENC_CDIR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
-    SUPPLY_VOLTAGE=1; SUPPLY_VOLTAGE.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
 
-    // Turn traceport on.
-    TRACECLK.set(XMC_GPIO_HWCTRL_PERIPHERAL1);
-    TRACECLK.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_MEDIUM_EDGE);
-    LED0.set(XMC_GPIO_HWCTRL_PERIPHERAL1);
-    LED0.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_MEDIUM_EDGE);
-    LED1.set(XMC_GPIO_HWCTRL_PERIPHERAL1);
-    LED1.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_MEDIUM_EDGE);
-    LED2.set(XMC_GPIO_HWCTRL_PERIPHERAL1);
-    LED2.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_MEDIUM_EDGE);
-    LED3.set(XMC_GPIO_HWCTRL_PERIPHERAL1);
-    LED3.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_MEDIUM_EDGE);
-    tpi.CSPSR=8;
-    tpi.SPPR=0;
-    tpi.FFCR=0;
-    dwt.CTRL=0x40010001;
-    itm.LAR=0xC5ACCE55;
-    itm.TCR=0x0001000d;
-    itm.TER=0xffffffff;
+    LED0=0; LED0.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    LED0.set(XMC_GPIO_HWCTRL_DISABLED);
+    LED1=0; LED1.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    LED2=0; LED2.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    LED3=0; LED3.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
 
-    TRACESWO.set(XMC_GPIO_HWCTRL_DISABLED);
+    HB_EN=1; HB_EN.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    HB1_HR=1; HB1_HR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    HB2_HR=1; HB2_HR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
 
     eth0.init( // Hangt zonder ethernet kabel
 	0,
@@ -269,14 +180,9 @@ int main()
     eth0.add_udp_receiver(&syncer,ntohs(sync_ns::port));
     eth0.add_udp_receiver(&drive_config,ntohs(config_ns::port));
 
-    FCE->CLC=0; // Enable CRC engine
-
     SysTick_Config(1000000);
     SysTick->CTRL&=~SysTick_CTRL_TICKINT_Msk;
     NVIC_DisableIRQ(SysTick_IRQn);
-
-    HBH0_HR.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_SHARP_EDGE);
-    HBL0_HR.set(XMC_GPIO_OUTPUT_STRENGTH_STRONG_SHARP_EDGE);
 
     ccu8::init<0>(
 	XMC_CCU8_CLOCK_SCU,
@@ -285,9 +191,8 @@ int main()
     hrpwm_status=hrpwm0::init();
 
     std::apply([](auto& ... hr) {
-	(hr.init(1,1), ...);
+	(hr.init(0), ...);
 	(hr.period(pwm_time), ...);
-	(hr.deadtime(100ns, 100ns), ...);
 	(hr.shadow_transfer_mode(ccu8::TRANSFER_PERIOD), ...);
 	(hr.enable_trap(), ...);
 	((hr=0.25f), ...);
@@ -311,9 +216,9 @@ int main()
     adc::init();
     adc::global_class<0>(XMC_VADC_CONVMODE_12BIT,8);
     adc::channel_control<0>(ENC_COS,   XMC_VADC_CHANNEL_CONV_GLOBAL_CLASS0, 0);
-    adc::channel_control<0>(AN_IN5,    XMC_VADC_CHANNEL_CONV_GLOBAL_CLASS0, 1);
+    adc::channel_control<0>(CUR2,      XMC_VADC_CHANNEL_CONV_GLOBAL_CLASS0, 1);
     adc::channel_control<1>(ENC_SIN_A, XMC_VADC_CHANNEL_CONV_GLOBAL_CLASS0, 0);
-    adc::channel_control<1>(TPOWER,    XMC_VADC_CHANNEL_CONV_GLOBAL_CLASS0, 1);
+    adc::channel_control<1>(CUR1,      XMC_VADC_CHANNEL_CONV_GLOBAL_CLASS0, 1);
     adc::queue_config<0>( XMC_VADC_GATEMODE_IGNORE, 0,
 	XMC_VADC_REQ_TR_CCU80_SR2, XMC_VADC_TRIGGER_EDGE_RISING
     );
@@ -331,33 +236,26 @@ int main()
 	    bitfield<VADC_G_ARBCFG_ANONS_Msk>(3);
     }
     adc::queue<0>(ENC_COS, adc::EXTERNAL_TRIGGER| adc::REFILL);
-    adc::queue<0>(AN_IN5, adc::REFILL);
+    adc::queue<0>(CUR2, adc::REFILL);
     adc::queue<1>(ENC_SIN_A, adc::EXTERNAL_TRIGGER| adc::REFILL);
-    adc::queue<1>(TPOWER, adc::REFILL);
+    adc::queue<1>(CUR1, adc::REFILL);
     ////////////////////////////////////////////////////////////////////////////
+    //DAC
+    ////////////////////////////////////////////////////////////////////////////
+    SCU_RESET->PRCLR1=SCU_RESET_PRCLR1_DACRS_Msk;
+    SCU_CLK->CGATCLR1=SCU_CLK_CGATCLR1_DAC_Msk;
+    DAC->DAC0CFG0=0x00100fff;
+    DAC->DAC0CFG1=0x01000000;
+    DAC->DAC0DATA=0;
 
+    ////////////////////////////////////////////////////////////////////////////
     init_encoder();
 
     std::atomic_thread_fence(std::memory_order_release);
 
-    fan_timer.init();
-    fan_timer.period(100us);
-    fan_timer=0.5f;
-    ccu8::start(fan_timer);
-    ccu8::shadow_transfer(fan_timer);
-
-    //eru::dev1.EXISEL
-
     auto old_led=led;
     for(;;) {
 	//asm volatile ("WFI");
-	if(led!=old_led) {
-	    old_led=led;
-	    LED0=old_led&1;
-	    LED1=(old_led>>1)&1;
-	    LED2=(old_led>>2)&1;
-	    LED3=(old_led>>3)&1;
-	}
 	counter++;
 	std::apply([](auto& ... hr) {
 	    if(trap_enable&1)
@@ -371,13 +269,10 @@ int main()
 	}, hr_out);
 	if(drive_config->new_data) {
 	    led=drive_config->led;
-	    Kcurrent.set_gain(drive_config->current_P, drive_config->current_I,
-		drive_config->current_L);
 	    if(drive_config->encoder&0x40000000)
 		glass_scale.negative_index();
 	    else
 		glass_scale.positive_index();
-	    angle_offset=drive_config->angle_offset;
 	    drive_config->new_data=0;
 	    drive_config.transmit(&eth0,config_ns::to_host{});
 	}
