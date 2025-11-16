@@ -106,6 +106,8 @@ extern "C" void CCU80_2_IRQHandler(void)
     report.tpower=(0xffff&adc::vadc.G[1].RES[1]); // CUR1
     report.ADC[0]=(0xffff&adc::vadc.G[0].RES[0])-report.offset;
     report.ADC[1]=(0xffff&adc::vadc.G[1].RES[0])-report.offset;
+    report.position=spindle_encoder.count();
+    report.index=spindle_encoder.index();
 
     locked=syncer.locked(&eth0) && drive_io.age(&eth0)<2ms;
 

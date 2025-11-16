@@ -169,6 +169,11 @@ addf parport.write-all servo-thread
 # etherdrive.1.in-5	-> SPINDLE handle
 # etherdrive.1.in-6	-> SPINDLE L/R
 # etherdrive.1.in-7	-> POWER ON
+# etherdrive.2.Irotor-0	-> VFD 0..10V spindle-load (4095=100%)
+# etherdrive.2.Iset-0	-> VFD 0..10V setpoint (4095==10V)
+# etherdrive.2.digout-0	-> VFD RES reset
+# etherdrive.2.digout-1	-> VFD STF foward
+# etherdrive.2.digout-0	-> VFD STR reverse
 
 #
 #
