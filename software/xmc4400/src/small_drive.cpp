@@ -79,8 +79,12 @@ extern "C" void CCU80_2_IRQHandler(void)
 
     if(subsample==1) {
 	auto t=syncer.sync(&eth0,50ns,sync_Kp,sync_Ki,20us);
+	if(t!=0s) {
+	    std::apply([=](auto ...x) { (x.period(t+pwm_time),...);}, hr_out);
+	}
 	report.timer_delta=t/1ns;
 	report.timer_error=syncer.last_error()/1ns;
+	encoder->trigger();
 	itm.PORT[0].u8=(trace_info|=0x40);
     }
     if(++subsample>3)

@@ -65,7 +65,7 @@ auto parse_mac(char const *in)
 int main(int argc, char *argv[])
 {
     if(argc!=11) {
-	std::cerr << "parameters:\n"
+	std::cerr << std::format("got {} parameters, expected {}:\n",argc,11)
 	    << "	mac	12:34:45:66:77:00\n"
 	    << "	LED	integer 0:3\n"
 	    << "	encoder	integer\n"
