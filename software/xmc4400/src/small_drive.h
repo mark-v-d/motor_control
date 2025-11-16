@@ -31,6 +31,7 @@ static gpio::output<0,7> LED0;
 static gpio::output<0,11> LED1;
 static gpio::output<0,4> LED2;
 static gpio::output<0,2> LED3;
+static gpio::output<0,9> LED4;
 
 static gpio::pin<2,1> CLK_RMII;
 static gpio::pin<0,1> CRS_DV;
@@ -43,8 +44,6 @@ static gpio::pin<2,8> TXD0;
 static gpio::pin<2,9> TXD1;
 static gpio::pin<2,5> TX_EN;
 static gpio::output<1,0> ETH_RESET;
-static gpio::output<0,9> SUPPLY_VOLTAGE;
-
 
 static gpio::output<0,10> HB_EN;
 static hrpwm0::out<0,5> HB0_HR;

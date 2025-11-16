@@ -28,7 +28,6 @@ constexpr std::array<uint8_t,4> bcast_ip{255,255,255,255};
 std::array<std::array<uint8_t,6>,16> mac;
 
 raw_socket skt;
-constexpr uint16_t base=0xec00;
 
 /******************************************************************************/
 struct comp_state {
@@ -237,9 +236,7 @@ static void sync(void *, long period)
 	ts.tv_nsec-=1'000'000'000;
     }
 
-    outb(0,base);
     skt.send(sync_ns::send_t(skt,bcast_mac,bcast_ip,timestamp,ts));
-    outb(1,base);
 
     ssize_t rx_size;
     do {
@@ -261,7 +258,6 @@ static void sync(void *, long period)
 	    state[index]->config_complete();
 	}
     } while(rx_size>0);
-    outb(255,base);
 }
 
 
@@ -278,11 +274,6 @@ extern "C" int rtapi_app_main(void)
     comp_id = hal_init("etherdrive");
     if(comp_id < 0)
 	return comp_id;
-    if(ioperm(base, 8, 1)) {
-	perror("request_region failed\n");
-	return -1;
-    }
-
 
     for(int i=0; names[i] && i<16; i++) {
 	std::array<unsigned,6> d;

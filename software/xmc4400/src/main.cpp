@@ -288,7 +288,7 @@ extern "C" void CCU80_2_IRQHandler(void)
 	| (enable? drive_io->DRIVE_ENABLE:0)
 	| (overvoltage? drive_io->OVERVOLTAGE:0)
 	| (overcurrent_latch? drive_io->OVERCURRENT:0);
-    if(locked && subsample==0) {
+    if(subsample==0) {
 	itm.PORT[0].u8=(trace_info|=0x80);
 	static int32_t old_pos;
 	drive_io->new_data=0;

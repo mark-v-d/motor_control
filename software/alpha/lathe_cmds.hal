@@ -34,7 +34,7 @@ loadusr -W hal_manualtoolchange
 #preloaded module: loadrt homemod 
 loadrt trivkins coordinates=xz 
 loadrt motmod base_period_nsec=222222 servo_period_nsec=222222 num_joints=2 
-loadrt etherdrive device=eth1 names=c2:00:93:15:0d:00,c2:80:12:1c:0d:00
+loadrt etherdrive device=eth1 names=c2:00:93:15:0d:00,c2:80:12:1c:0d:00,82:80:05:0c:13:60
 loadrt statespace_3 count=2
 loadrt absolute_index count=2
 loadrt hal_parport cfg="0x378"
@@ -142,6 +142,8 @@ setp etherdrive.1.L			1
 setp etherdrive.1.overvoltage		160
 setp etherdrive.1.overcurrent		7
 setp etherdrive.1.encoder		0
+
+setp etherdrive.2.overcurrent		2
 
 # realtime thread/function links
 addf etherdrive.sync servo-thread

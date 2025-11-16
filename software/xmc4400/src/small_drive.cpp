@@ -31,7 +31,6 @@ std::tuple hr_out{
 posif::qdi32_t<decltype(ENC_A),decltype(ENC_B),decltype(ENC_Z)> spindle_encoder;
 
 std::atomic<uint32_t> sleep_counter(0);
-volatile uint32_t dbg;
 
 icmpProcessing icmp;
 
@@ -100,13 +99,15 @@ extern "C" void CCU80_2_IRQHandler(void)
     LED1=!(drive_io->digout&0x10);
     LED2=!(drive_io->digout&0x20);
     LED3=!(drive_io->digout&0x40);
-
+    LED4=!(drive_io->digout&0x80);
 
     report.Irotor[0]=(0xffff&adc::vadc.G[0].RES[1]); // pin 7 0..10V load
 
     report.tpower=(0xffff&adc::vadc.G[1].RES[1]); // CUR1
     report.ADC[0]=(0xffff&adc::vadc.G[0].RES[0])-report.offset;
     report.ADC[1]=(0xffff&adc::vadc.G[1].RES[0])-report.offset;
+
+    locked=syncer.locked(&eth0) && drive_io.age(&eth0)<2ms;
 
     if(locked && subsample==0) {
 	itm.PORT[0].u8=(trace_info|=0x80);
@@ -155,6 +156,7 @@ void reconfigure();
 
 void init_adc(void);
 volatile int trap_enable=0;
+void reconfigure();
 int main()
 {
     SystemCoreClockUpdate();
@@ -169,6 +171,7 @@ int main()
     LED1=0; LED1.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     LED2=0; LED2.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     LED3=0; LED3.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
+    LED4=0; LED4.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
 
     HB_EN=1; HB_EN.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
     HB1_HR=1; HB1_HR.set(XMC_GPIO_MODE_OUTPUT_PUSH_PULL);
