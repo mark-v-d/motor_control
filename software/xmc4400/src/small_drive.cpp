@@ -12,8 +12,8 @@ constexpr float pi=acos(-1);
 #include "udp_struct.h"
 #include "udp_sync.h"
 #include "bitfields.h"
-#include "encoder.h"
 #include <arpa/inet.h>
+#include "posif.h"
 
 #include "bsl.h"
 using namespace std::complex_literals;
@@ -28,7 +28,10 @@ std::tuple hr_out{
     hrpwm0::center_aligned(HB0_HR)
 };
 
+posif::qdi32_t<decltype(ENC_A),decltype(ENC_B),decltype(ENC_Z)> spindle_encoder;
+
 std::atomic<uint32_t> sleep_counter(0);
+volatile uint32_t dbg;
 
 icmpProcessing icmp;
 
@@ -84,7 +87,6 @@ extern "C" void CCU80_2_IRQHandler(void)
 	}
 	report.timer_delta=t/1ns;
 	report.timer_error=syncer.last_error()/1ns;
-	encoder->trigger();
 	itm.PORT[0].u8=(trace_info|=0x40);
     }
     if(++subsample>3)
@@ -149,6 +151,7 @@ extern "C" void Default_Handler(void)
 volatile uint32_t counter, led, txd=-1, hrpwm_status;
 volatile int init_enable=0;
 volatile uint32_t dac=0;
+void reconfigure();
 
 void init_adc(void);
 volatile int trap_enable=0;
@@ -253,7 +256,8 @@ int main()
     DAC->DAC0DATA=0;
 
     ////////////////////////////////////////////////////////////////////////////
-    init_encoder();
+    spindle_encoder.init();
+    spindle_encoder.skip_posif_index();
 
     std::atomic_thread_fence(std::memory_order_release);
 
@@ -271,24 +275,22 @@ int main()
 	    if(trap_enable&8)
 		(hr.clear_trap(), ...);
 	}, hr_out);
-	if(drive_config->new_data) {
-	    led=drive_config->led;
-	    if(drive_config->encoder&0x40000000)
-		glass_scale.negative_index();
-	    else
-		glass_scale.positive_index();
-	    drive_config->new_data=0;
-	    drive_config.transmit(&eth0,config_ns::to_host{});
-	}
-	if(drive_config->encoder) {
-	    locker_t change_encoder(spinlock);
-	    if(change_encoder) {
-		set_encoder(drive_config->encoder, drive_config->poles);
-		drive_config->encoder=0;
-	    }
-	}
+	reconfigure();
     }
     return 0;
+}
+
+void  __attribute__ ((noinline)) reconfigure()
+{
+    if(drive_config->new_data) {
+	led=drive_config->led;
+	if(drive_config->encoder&0x40000000)
+	    spindle_encoder.negative_index();
+	else
+	    spindle_encoder.positive_index();
+	drive_config->new_data=0;
+	drive_config.transmit(&eth0,config_ns::to_host{});
+    }
 }
 
 
