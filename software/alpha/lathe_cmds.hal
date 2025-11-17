@@ -38,6 +38,9 @@ loadrt etherdrive device=eth1 names=c2:00:93:15:0d:00,c2:80:12:1c:0d:00,82:80:05
 loadrt statespace_3 count=2
 loadrt absolute_index count=2
 loadrt hal_parport cfg="0x378"
+loadrt speed count=1
+loadrt scale count=2
+loadrt limit1 count=1
 
 # pin aliases
 # param aliases
@@ -154,12 +157,20 @@ addf motion-command-handler servo-thread
 addf motion-controller servo-thread
 addf parport.read-all servo-thread
 addf parport.write-all servo-thread
+addf speed.compute servo-thread
+addf scale.0 servo-thread
+addf scale.1 servo-thread
+addf limit1.0 servo-thread
 
 # parport.0.pin-02-out	-> 101 FAN kast
 # parport.0.pin-03-out	-> 104 K2 (unused) Koelpomp?
-# parport.0.pin-04-out	-> 105 waylube pump
-# parport.0.pin-05-out	-> 106 VFD power
-# etherdrive.1.digout-9 -> 110V enable ^^^^
+# parport.0.pin-04-out	-> 105 waylube pump (On when using the spindle)
+net spindle-on spindle.0.on => parport.0.pin-04-out 
+# parport.0.pin-05-out	-> 106 VFD power 
+# 	connected to J0:enable
+# etherdrive.1.digout-9 -> 110V enable ^^^^ (turns on when drive1 is in lock)
+setp etherdrive.1.digout-9 1
+
 # etherdrive.1.digout-8 -> coolant?
 # etherdrive.1.in-0	-> JOG 1/100
 # etherdrive.1.in-1	-> JS down
@@ -173,14 +184,28 @@ addf parport.write-all servo-thread
 # etherdrive.2.Iset-0	-> VFD 0..10V setpoint (4095==10V)
 # etherdrive.2.digout-0	-> VFD RES reset
 # etherdrive.2.digout-1	-> VFD STF foward
-# etherdrive.2.digout-0	-> VFD STR reverse
+net spindle-fwd spindle.0.forward => etherdrive.2.digout-1
+# etherdrive.2.digout-2	-> VFD STR reverse
+net spindle-rev spindle.0.reverse => etherdrive.2.digout-2
+
+net spindle-position etherdrive.2.position => speed.0.position
+setp speed.0.scale 244140.625 # 1/4096/1e-9
+setp speed.0.mincount 100
+setp speed.0.maxtime 1
+
+net speed-scale-in spindle.0.speed-out => scale.0.in
+setp scale.0.gain 2.15331
+setp scale.0.offset -171
+net speed-scale-out scale.0.out => limit1.0.in
+setp limit1.0.min 0
+net speed-limit limit1.0.out => etherdrive.2.Iset-0
 
 #
 #
 net J0:pos-cmd joint.0.motor-pos-cmd  	=> statespace_3.0.setpoint
 net J0:pos-dro statespace_3.0.position-0 => joint.0.motor-pos-fb
 net J0:Iset statespace_3.0.out 	=> etherdrive.0.Iset-1
-net J0:enable joint.0.amp-enable-out 	=> etherdrive.0.enable statespace_3.0.enable absolute_index.0.enable
+net J0:enable joint.0.amp-enable-out 	=> etherdrive.0.enable statespace_3.0.enable absolute_index.0.enable parport.0.pin-05-out
 net J0:index etherdrive.0.index	=> absolute_index.0.index
 net J0:pos-drive etherdrive.0.position => absolute_index.0.position-in
 net J0:pos-index absolute_index.0.position-out => statespace_3.0.in-0
@@ -203,5 +228,6 @@ loadrt logic count=1 personality=0x1203
 addf logic.0 servo-thread
 net unconfigured-0 etherdrive.0.unconfigured => logic.0.in-00 halui.joint.0.unhome
 net unconfigured-1 etherdrive.1.unconfigured => logic.0.in-01 halui.joint.1.unhome
+net unconfigured-2 etherdrive.2.unconfigured => logic.0.in-02
 net estop-on  logic.0.or => halui.estop.activate
 net estop-off logic.0.nor => halui.estop.reset

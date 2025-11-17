@@ -3,7 +3,7 @@
 ###################################################################
 # 
 # net S0:at_speed gmoccapy.spindle_at_speed_led
-# net S0:speed_rpm speed_controller.0.speed_rpm => gmoccapy.spindle_feedback_bar
+net S0:speed_rpm speed.0.speed_rpm => gmoccapy.spindle_feedback_bar
 # 
 # # the unlink pin commands are only used, because they are connected
 # # in core_sim.hal and we use this file to simulate
@@ -135,3 +135,7 @@ net Vtherm-1 etherdrive.1.vthermistor => thermistor.1.v-thermistor
 # net led-mdi halui.mode.is-mdi => input.0.led-compose
 # net led-auto halui.mode.is-auto => input.0.led-scrolll
 # net led-setup gmoccapy.mode_setup => input.0.led-numl
+
+net spindle_load_in etherdrive.2.Irotor-0 scale.1.in
+setp scale.1.offset -5.1
+setp scale.1.gain 2.442002442002442e-02

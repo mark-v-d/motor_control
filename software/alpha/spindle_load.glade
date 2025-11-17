@@ -29,7 +29,7 @@
           <object class="GtkLabel">
             <property name="visible">True</property>
             <property name="can-focus">False</property>
-            <property name="label" translatable="yes">A</property>
+            <property name="label" translatable="yes">%</property>
           </object>
           <packing>
             <property name="left-attach">1</property>
@@ -64,7 +64,7 @@
             <property name="can-focus">False</property>
             <property name="bg-color">#808080808080</property>
             <property name="force-width">28</property>
-            <property name="max">15</property>
+            <property name="max">100</property>
             <property name="target-color">#808000008080</property>
             <property name="text-template">%3.1f</property>
             <property name="z0-border">0.8000000119209289</property>
