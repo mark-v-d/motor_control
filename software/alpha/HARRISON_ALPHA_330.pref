@@ -77,7 +77,7 @@ unlock_way = no
 show_preview_on_offset = False
 use_keyboard_shortcuts = True
 tool_in_spindle = 1
-offset_axis_z = 18.627
+offset_axis_z = 0.0
 diameter offset_axis_x = 0
 screen2 = window
 

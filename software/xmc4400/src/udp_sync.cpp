@@ -64,7 +64,7 @@ void udp_sync::Received(Ethernet *p_eth, Ethernet::descriptor const &desc)
 	    :-int32_t(desc.nanoseconds-p->tx_nanoseconds);
 	err=d_sec+1e-9F*d_nsec;
 	itm.PORT[4].f=err;
-	if(fabs(err)>1e-3) {
+	if(fabs(err)>1e-3f) {
 	    // If the err exceeds 1ms, reset the time
 	    eth.SYSTEM_TIME_SECONDS_UPDATE=d_sec;
 	    eth.SYSTEM_TIME_NANOSECONDS_UPDATE=d_nsec;

@@ -20,15 +20,15 @@ void bsl_init(POWER_ENABLE &power_enable, TX_PIN const&,RX_PIN const&) {
 	for(;;) {
 	    power_enable=0;
 	    itm.PORT[1].u8=1;
-	    main_sleep(200ms);
+	    main_sleep(400ms);
 	    power_enable=1;
 	    itm.PORT[1].u8=2;
-	    main_sleep(100ms);
+	    main_sleep(200ms);
 	    for(int x=0; x<100; x++) {
 		itm.PORT[1].u8=3;
 		copro.tx(0);
 		copro.tx(0x6c);
-		if(copro.rx(10ms)==0x5d)
+		if(copro.rx(20ms)==0x5d)
 		    goto upload;
 	    }
 	}

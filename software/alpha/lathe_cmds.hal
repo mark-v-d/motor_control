@@ -41,6 +41,7 @@ loadrt hal_parport cfg="0x378"
 loadrt speed count=1
 loadrt scale count=2
 loadrt limit1 count=1
+loadrt near count=1
 
 # pin aliases
 # param aliases
@@ -192,13 +193,20 @@ net spindle-position etherdrive.2.position => speed.0.position
 setp speed.0.scale 244140.625 # 1/4096/1e-9
 setp speed.0.mincount 100
 setp speed.0.maxtime 1
+setp speed.0.at_speed_factor 1.05
 
-net speed-scale-in spindle.0.speed-out => scale.0.in
+net speed-cmd spindle.0.speed-out => scale.0.in
 setp scale.0.gain 2.15331
 setp scale.0.offset -171
 net speed-scale-out scale.0.out => limit1.0.in
 setp limit1.0.min 0
+setp limit1.0.max 4095
 net speed-limit limit1.0.out => etherdrive.2.Iset-0
+net speed-revolutions speed.0.revolutions => spindle.0.revs
+net speed-index-enable spindle.0.index-enable => speed.0.index_enable
+net speed-cmd-rps spindle.0.speed-out-rps => speed.0.speed_cmd
+net speed-rps speed.0.speed => spindle.0.speed-in
+net speed-at speed.0.at-speed => spindle.0.at-speed
 
 #
 #
