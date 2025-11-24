@@ -139,3 +139,6 @@ net Vtherm-1 etherdrive.1.vthermistor => thermistor.1.v-thermistor
 net spindle_load_in etherdrive.2.Irotor-0 scale.1.in
 setp scale.1.offset -5.1
 setp scale.1.gain 2.442002442002442e-02
+
+halcmd net jog-x-count etherdrive.0.position2 gmoccapy.jog.jog-velocity.counts
+setp gmoccapy.jog.jog-velocity.count-enable 1

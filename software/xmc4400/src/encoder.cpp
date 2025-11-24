@@ -629,6 +629,7 @@ void init_encoder()
     encoder.set<fanuc_beta32b>();
     glass_scale.init();
     glass_scale.skip_posif_index();
+    glass_scale.set_filter(7);
     ccu4::slice_t<1,0> h;
     ccu4::slice_t<1,1> l;
     ccu4::start(h,l);

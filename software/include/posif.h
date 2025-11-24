@@ -196,12 +196,19 @@ public:
 	H->TCCLR=1; H->TIMER=c>>16; H->TCSET=1;
     }
     //int32_t index() { return (0xffff&cnt_l{}->CV[1]) | (cnt_h{}->CV[1]<<16); }
+
+    void set_filter(uint32_t l) {
+	auto x=module->PCONF;
+	x&=~POSIF_PCONF_LPC_Msk;
+	x|=bitfield<POSIF_PCONF_LPC_Msk>(l);
+	module->PCONF=x;
+    }
 };
 
 
 // Quadrature with index, using a 32-bit counter.
 template <typename enc_a, typename enc_b, typename enc_z>
-class qdi32_t:qd32_t<enc_a,enc_b> {
+class qdi32_t:public qd32_t<enc_a,enc_b> {
 public:
     using base_t=qd32_t<enc_a,enc_b>;
     using base_t::UNIT;
