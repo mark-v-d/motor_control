@@ -41,7 +41,7 @@ loadrt hal_parport cfg="0x378"
 loadrt speed count=1
 loadrt scale count=2
 loadrt limit1 count=1
-loadrt near count=1
+loadrt mux4 count=1
 
 # pin aliases
 # param aliases
@@ -195,7 +195,7 @@ setp speed.0.mincount 100
 setp speed.0.maxtime 1
 setp speed.0.at_speed_factor 1.05
 
-net speed-cmd spindle.0.speed-out => scale.0.in
+net speed-cmd spindle.0.speed-out-abs => scale.0.in
 setp scale.0.gain 2.15331
 setp scale.0.offset -171
 net speed-scale-out scale.0.out => limit1.0.in
@@ -239,3 +239,18 @@ net unconfigured-1 etherdrive.1.unconfigured => logic.0.in-01 halui.joint.1.unho
 net unconfigured-2 etherdrive.2.unconfigured => logic.0.in-02
 net estop-on  logic.0.or => halui.estop.activate
 net estop-off logic.0.nor => halui.estop.reset
+
+#
+# Jogging with the MPGs
+#
+net jog-speed mux4.0.out => axis.x.jog-scale axis.z.jog-scale
+setp mux4.0.in2 0.00025
+setp mux4.0.in1 0.025
+setp mux4.0.in3 0.0025
+addf mux4.0 servo-thread
+net jog-sel-0 etherdrive.1.digin-0 => mux4.0.sel0
+net jog-sel-1 etherdrive.1.digin-2 => mux4.0.sel1
+net jog-x-count etherdrive.0.position2  axis.x.jog-counts
+setp axis.x.jog-enable 1
+net jog-z-count etherdrive.1.position2  axis.z.jog-counts
+setp axis.z.jog-enable 1
