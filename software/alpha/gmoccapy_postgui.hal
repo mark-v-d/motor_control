@@ -140,3 +140,17 @@ net spindle_load_in etherdrive.2.Irotor-0 scale.1.in
 setp scale.1.offset -5.1
 setp scale.1.gain 2.442002442002442e-02
 net speed-at => gmoccapy.spindle_at_speed_led
+
+#
+# Spindle knob
+#
+loadrt lowpass count=1
+setp lowpass.0.gain 5e-3
+
+setp gmoccapy.spindle.spindle-override.analog-enable 1
+setp scale.2.gain 2.5e-4
+net scale-spindle-analog-in etherdrive.2.Vservo => lowpass.0.in
+net scale-spindle-analog-filtered lowpass.0.out => scale.2.in
+net scale-spindle-analog-out scale.2.out => gmoccapy.spindle.spindle-override.direct-value
+addf scale.2 servo-thread
+addf lowpass.0 servo-thread

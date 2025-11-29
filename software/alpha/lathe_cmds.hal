@@ -39,7 +39,7 @@ loadrt statespace_3 count=2
 loadrt absolute_index count=2
 loadrt hal_parport cfg="0x378"
 loadrt speed count=1
-loadrt scale count=2
+loadrt scale count=3
 loadrt limit1 count=1
 loadrt mux4 count=1
 

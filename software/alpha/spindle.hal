@@ -17,3 +17,6 @@ addf oneshot.1 servo-thread
 addf and2.0 servo-thread
 addf not.0 servo-thread
 addf and2.1 servo-thread
+
+
+net flood iocontrol.0.coolant-flood => etherdrive.1.digout-8
