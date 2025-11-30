@@ -190,10 +190,12 @@ net spindle-fwd spindle.0.forward => etherdrive.2.digout-1
 net spindle-rev spindle.0.reverse => etherdrive.2.digout-2
 
 net spindle-position etherdrive.2.position => speed.0.position
+net spindle-index etherdrive.2.index => speed.0.index
 setp speed.0.scale 244140.625 # 1/4096/1e-9
 setp speed.0.mincount 100
 setp speed.0.maxtime 1
 setp speed.0.at_speed_factor 1.05
+setp speed.0.cpr 4096
 
 net speed-cmd spindle.0.speed-out-abs => scale.0.in
 setp scale.0.gain 2.15331
