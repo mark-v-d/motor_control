@@ -42,6 +42,7 @@ loadrt speed count=1
 loadrt scale count=3
 loadrt limit1 count=1
 loadrt mux4 count=1
+loadrt debounce cfg=8
 
 # pin aliases
 # param aliases
@@ -210,6 +211,30 @@ net speed-cmd-rps spindle.0.speed-out-rps => speed.0.speed_cmd
 net speed-rps speed.0.speed => spindle.0.speed-in
 net speed-at speed.0.at-speed => spindle.0.at-speed
 
+
+#
+# Debounce all inputs from etherdrive-1
+#
+net debounce-in-0 etherdrive.1.digin-0 => debounce.0.0.in
+net debounce-in-1 etherdrive.1.digin-1 => debounce.0.1.in
+net debounce-in-2 etherdrive.1.digin-2 => debounce.0.2.in
+net debounce-in-3 etherdrive.1.digin-3 => debounce.0.3.in
+net debounce-in-4 etherdrive.1.digin-4 => debounce.0.4.in
+net debounce-in-5 etherdrive.1.digin-5 => debounce.0.5.in
+net debounce-in-6 etherdrive.1.digin-6 => debounce.0.6.in
+net debounce-in-7 etherdrive.1.digin-7 => debounce.0.7.in
+
+setp debounce.0.delay 5
+net debounce-0 debounce.0.0.out => 
+net debounce-1 debounce.0.1.out =>
+net debounce-2 debounce.0.2.out =>
+net debounce-3 debounce.0.3.out =>
+net debounce-4 debounce.0.4.out =>
+net debounce-5 debounce.0.5.out =>
+net debounce-6 debounce.0.6.out =>
+net debounce-7 debounce.0.7.out =>
+addf debounce.0 servo-thread
+
 #
 #
 net J0:pos-cmd joint.0.motor-pos-cmd  	=> statespace_3.0.setpoint
@@ -250,8 +275,8 @@ setp mux4.0.in2 0.00025
 setp mux4.0.in1 0.025
 setp mux4.0.in3 0.0025
 addf mux4.0 servo-thread
-net jog-sel-0 etherdrive.1.digin-0 => mux4.0.sel0
-net jog-sel-1 etherdrive.1.digin-2 => mux4.0.sel1
+net debounce-0 => mux4.0.sel0
+net debounce-2 => mux4.0.sel1
 net jog-x-count etherdrive.0.position2  axis.x.jog-counts
 setp axis.x.jog-enable 1
 net jog-z-count etherdrive.1.position2  axis.z.jog-counts

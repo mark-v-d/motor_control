@@ -5,10 +5,10 @@ setp oneshot.0.width 0.05
 setp oneshot.1.width 0.05
 setp oneshot.1.rising 0
 setp oneshot.1.falling 1
-net spindle-trigger etherdrive.1.digin-5 oneshot.0.in oneshot.1.in
+net debounce-5 => oneshot.0.in oneshot.1.in
 net spindle-stop oneshot.0.out halui.spindle.0.stop
 net spindle-start oneshot.1.out => and2.0.in0 and2.1.in0
-net spindle-forward-enable etherdrive.1.digin-6 => and2.0.in1 not.0.in
+net debounce-6 => and2.0.in1 not.0.in
 net spindle-forward and2.0.out => halui.spindle.0.forward
 net spindle-reverse-enable not.0.out => and2.1.in1
 net spindle-reverse and2.1.out => halui.spindle.0.reverse

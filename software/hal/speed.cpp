@@ -39,10 +39,14 @@ class speed_t {
     hal_float_t	*speed_rpm;
     hal_float_t *revolutions;	// Spindle synchronisation
     hal_bit_t *at_speed;
+    hal_s32_t *index_delta;	// Increments between index pulses
+    hal_s32_t *index_error;	// Last index |delta|!=cpr
+    hal_u32_t *index_fails;	// number of times an index error occurred
 
     uint64_t dt;
     int32_t old;
     int32_t latched_index;
+    int32_t old_index;
 public:
     bool init(int i) {
 	std::string prefix="speed."+std::to_string(i)+".";
@@ -78,6 +82,9 @@ public:
 	    pin(HAL_OUT, "speed_rpm", &speed_rpm) ||
 	    pin(HAL_OUT, "revolutions", &revolutions) ||
 	    pin(HAL_OUT, "at-speed", &at_speed) ||
+	    pin(HAL_OUT, "index_delta", &index_delta) ||
+	    pin(HAL_OUT, "index_error", &index_error) ||
+	    pin(HAL_OUT, "index_fails", &index_fails) ||
 	    0;
     }
 
@@ -102,6 +109,15 @@ public:
 	    *index_enable=0;
 	}
 	*revolutions=double(*position-latched_index)/(*cpr);
+
+	if(old_index!=*index) {
+	    *index_delta=*index-old_index;
+	    old_index=*index;
+	    if(*index_delta!=*cpr && -(*index_delta)!=*cpr) {
+		*index_error=*index_delta;
+		(*index_fails)++;
+	    }
+	}
     }
 };
 

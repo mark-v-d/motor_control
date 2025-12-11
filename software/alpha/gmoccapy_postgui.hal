@@ -7,17 +7,17 @@ net S0:speed_rpm speed.0.speed_rpm => gmoccapy.spindle_feedback_bar
 # 
 # # the unlink pin commands are only used, because they are connected
 # # in core_sim.hal and we use this file to simulate
-# unlinkp iocontrol.0.tool-change
-# unlinkp iocontrol.0.tool-changed
-# unlinkp iocontrol.0.tool-prep-number
-# 
-# net tool-change      gmoccapy.toolchange-change   <=  iocontrol.0.tool-change
-# net tool-changed     gmoccapy.toolchange-changed  <=  iocontrol.0.tool-changed
-# net tool-prep-number gmoccapy.toolchange-number   <=  iocontrol.0.tool-prep-number
-# 
-# net tooloffset-x  gmoccapy.tooloffset-x  <=  motion.tooloffset.x
-# net tooloffset-z  gmoccapy.tooloffset-z  <=  motion.tooloffset.z
-# 
+unlinkp iocontrol.0.tool-change
+unlinkp iocontrol.0.tool-changed
+unlinkp iocontrol.0.tool-prep-number
+ 
+net tool-change      gmoccapy.toolchange-change   <=  iocontrol.0.tool-change
+net tool-changed     gmoccapy.toolchange-changed  <=  iocontrol.0.tool-changed
+net tool-prep-number gmoccapy.toolchange-number   <=  iocontrol.0.tool-prep-number
+
+net tooloffset-x  gmoccapy.tooloffset-x  <=  motion.tooloffset.x
+net tooloffset-z  gmoccapy.tooloffset-z  <=  motion.tooloffset.z
+
 # ################################################################################
 setp thermistor.0.t0-c 25
 setp thermistor.1.t0-c 25
@@ -32,25 +32,26 @@ setp thermistor.1.v-total 3.3
 net Vtherm-0 etherdrive.0.vthermistor => thermistor.0.v-thermistor
 net Vtherm-1 etherdrive.1.vthermistor => thermistor.1.v-thermistor
 
-# # 
-# #  15 top keys
-# # 
-# net v2 input.0.btn-task => gmoccapy.v-button.button-2
-# net v3 input.0.btn-back => gmoccapy.v-button.button-3
-# net v4 input.0.btn-forward => gmoccapy.v-button.button-4
-# net v5 input.0.btn-extra => gmoccapy.v-button.button-5
-# net v6 input.0.btn-side => gmoccapy.v-button.button-6
-# net h0 input.0.key-287 => gmoccapy.h-button.button-0
-# net h1 input.0.key-286 => gmoccapy.h-button.button-1
-# net h2 input.0.key-285 => gmoccapy.h-button.button-2
-# net h3 input.0.key-284 => gmoccapy.h-button.button-3
-# net h4 input.0.key-283 => gmoccapy.h-button.button-4
-# net h5 input.0.btn-base2 => gmoccapy.h-button.button-5
-# net h6 input.0.btn-base => gmoccapy.h-button.button-6
-# net h7 input.0.btn-pinkie => gmoccapy.h-button.button-7
-# net h8 input.0.btn-top2 => gmoccapy.h-button.button-8
-# net h9 input.0.btn-top => gmoccapy.h-button.button-9
-# 
+#
+# Alpha screen buttons
+#
+net v2 input.0.btn-left => gmoccapy.v-button.button-2
+net v3 input.0.btn-right => gmoccapy.v-button.button-3
+net v4 input.0.btn-middle => gmoccapy.v-button.button-4
+net v5 input.0.btn-side => gmoccapy.v-button.button-5
+net v6 input.0.btn-extra => gmoccapy.v-button.button-6
+net h0 input.0.btn-trigger => gmoccapy.h-button.button-0
+net h1 input.0.btn-thumb => gmoccapy.h-button.button-1
+net h2 input.0.btn-thumb2 => gmoccapy.h-button.button-2
+net h3 input.0.btn-top => gmoccapy.h-button.button-3
+net h4 input.0.btn-top2 => gmoccapy.h-button.button-4
+net h5 input.0.key-280 => gmoccapy.h-button.button-5
+net h6 input.0.key-281 => gmoccapy.h-button.button-6
+net h7 input.0.key-282 => gmoccapy.h-button.button-7
+net h8 input.0.key-283 => gmoccapy.h-button.button-8
+net h9 input.0.key-284 => gmoccapy.h-button.button-9
+
+
 # 
 # #####################################
 # # Potmeters/diy buttons

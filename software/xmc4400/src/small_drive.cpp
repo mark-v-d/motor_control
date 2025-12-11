@@ -263,6 +263,7 @@ int main()
     ////////////////////////////////////////////////////////////////////////////
     spindle_encoder.init();
     spindle_encoder.skip_posif_index();
+    spindle_encoder.set_filter(7);
 
     std::atomic_thread_fence(std::memory_order_release);
 

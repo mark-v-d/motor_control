@@ -223,10 +223,10 @@ public:
     };
     qdi32_t(enc_a A, enc_b B, enc_z Z):qdi32_t() { }
 
-    void init() {
+    void init(int reverse=0) {
 	enc_z Z; Z.set(XMC_GPIO_MODE_INPUT_TRISTATE);
 	Z.input_enable();
-	base_t::init(0,pinZ(Z));
+	base_t::init(reverse,pinZ(Z));
     }
 
     void negative_index() {
