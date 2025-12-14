@@ -39,10 +39,12 @@ loadrt statespace_3 count=2
 loadrt absolute_index count=2
 loadrt hal_parport cfg="0x378"
 loadrt speed count=1
-loadrt scale count=3
+loadrt scale count=5
 loadrt limit1 count=1
 loadrt mux4 count=1
 loadrt debounce cfg=8
+loadrt lowpass count=3
+loadrt abs count=2
 
 # pin aliases
 # param aliases

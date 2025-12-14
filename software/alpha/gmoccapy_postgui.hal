@@ -51,6 +51,11 @@ net h7 input.0.key-282 => gmoccapy.h-button.button-7
 net h8 input.0.key-283 => gmoccapy.h-button.button-8
 net h9 input.0.key-284 => gmoccapy.h-button.button-9
 
+net led-setup gmoccapy.mode_setup => input.0.led-capsl
+net led-manual halui.mode.is-manual => input.0.led-compose
+net led-mdi halui.mode.is-mdi => input.0.led-misc
+net led-auto halui.mode.is-auto =>  input.0.led-scrolll
+# mode_user => input.0.led-suspend
 
 # 
 # #####################################
@@ -145,7 +150,6 @@ net speed-at => gmoccapy.spindle_at_speed_led
 #
 # Spindle knob
 #
-loadrt lowpass count=1
 setp lowpass.0.gain 5e-3
 
 setp gmoccapy.spindle.spindle-override.analog-enable 1

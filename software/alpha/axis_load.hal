@@ -1,0 +1,41 @@
+# Velocity indicator X
+net Vel-X-sec joint.0.vel-cmd => scale.3.in
+net Vel-X scale.3.out => axis_load2.vel_x
+setp scale.3.gain 60
+
+# Velocity indicator Z
+net Vel-Z-sec joint.1.vel-cmd => scale.4.in
+net Vel-Z scale.4.out => axis_load2.vel_z
+setp scale.4.gain 60
+
+# Feed override
+setp input.0.abs-ry-offset 0
+setp input.0.abs-ry-scale 4085
+net FeedOverrid input.0.abs-ry-position => gmoccapy.feed.feed-override.direct-value
+setp gmoccapy.feed.feed-override.analog-enable 1
+net FeedShow gmoccapy.spc_feed.value => axis_load2.feed
+
+# Rapid override
+setp input.0.abs-rx-offset 0
+setp input.0.abs-rx-scale 4085
+net RapidOverride input.0.abs-rx-position => gmoccapy.rapid.rapid-override.direct-value
+setp gmoccapy.rapid.rapid-override.analog-enable 1
+net RapidShow gmoccapy.spc_rapid.value => axis_load2.rapid
+
+
+setp lowpass.1.gain 5e-3
+setp lowpass.2.gain 5e-3
+
+net Imonitor_X_s etherdrive.0.Irotor-1 => abs.0.in
+net Imonitor_Z_s etherdrive.1.Irotor-1 => abs.1.in
+net Imonitor_X_a abs.0.out lowpass.1.in
+net Imonitor_Z_a abs.1.out lowpass.2.in
+net Imonitor_X lowpass.1.out axis_load2.load_x
+net Imonitor_Z lowpass.2.out axis_load2.load_z
+
+addf abs.0 servo-thread
+addf abs.1 servo-thread
+addf scale.3 servo-thread
+addf scale.4 servo-thread
+addf lowpass.1 servo-thread
+addf lowpass.2 servo-thread
