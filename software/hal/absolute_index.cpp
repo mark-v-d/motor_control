@@ -50,6 +50,7 @@ class absolute_index_t {
     int32_t timer;
     int32_t count;
     uint32_t was_homed;
+    int32_t home_offset=0;
 public:
     bool init(int i) {
 	std::string prefix="absolute_index."+std::to_string(i)+".";
@@ -103,13 +104,18 @@ public:
 	    diff-=cpi;
 	else if(diff<-cpi/2)
 	    diff+=cpi;
-	*debug_real=pos_fb_i+diff;
+	//*debug_real=pos_fb_i+diff;
 
-	if(*index && count<10)
+	if(!*index) {
+	    count=0;
+	    was_homed=0;
+	} else if(*index && count<10)
 	    ++count;
 	*home=!*is_homed && *enable && count>9 && timer==0 && !was_homed;
-	if(*is_homed)
+	if(*is_homed) {
 	    was_homed=1;
+	    home_offset=*debug_real=*position_out;
+	}
 	*index_count=count;
 
 	if(timer>0) {
@@ -120,13 +126,13 @@ public:
 	    *position_out=0;
 	} else if(count<=1) {
 	    /*  position_in is not yet reset */
-	    *position_out=*position_in;
+	    *position_out=*position_in+home_offset;
 	} else if(count<=2) {
 	    /* The LSB of position_in are now correct */
-	    *position_out=position_d1+*position_in;
+	    *position_out=position_d1+*position_in+home_offset;
 	} else if(count==3) {
 	    *offset=diff/SCALE;
-	    correction=diff+position_d2;
+	    correction=diff+position_d2+home_offset;
 	    *debug_out=position_d1;
 	    *position_out=*position_in+correction;
 	} else
