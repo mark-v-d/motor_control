@@ -23,8 +23,8 @@ setp gmoccapy.rapid.rapid-override.analog-enable 1
 net RapidShow gmoccapy.spc_rapid.value => axis_load2.rapid
 
 
-setp lowpass.1.gain 5e-3
-setp lowpass.2.gain 5e-3
+setp lowpass.1.gain 5e-4
+setp lowpass.2.gain 5e-4
 
 net Imonitor_X_s etherdrive.0.Irotor-1 => abs.0.in
 net Imonitor_Z_s etherdrive.1.Irotor-1 => abs.1.in

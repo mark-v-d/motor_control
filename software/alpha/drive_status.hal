@@ -1,7 +1,7 @@
 net unconfigured-0 => drive_status.ready_x
 net unconfigured-1 => drive_status.ready_z
 net unconfigured-2 => drive_status.ready_spindle
-net temperature-x thermistor.0.temperature-c => drive_status.temp_x
+net temperature-x => drive_status.temp_x
 net temperature-z thermistor.1.temperature-c => drive_status.temp_z
 net encoder_missing-0 etherdrive.0.encoder_missing => drive_status.missing_x
 net encoder_missing-1 etherdrive.1.encoder_missing => drive_status.missing_z

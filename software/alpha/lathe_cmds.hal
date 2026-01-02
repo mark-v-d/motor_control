@@ -45,6 +45,12 @@ loadrt mux4 count=1
 loadrt debounce cfg=8
 loadrt lowpass count=3
 loadrt abs count=2
+loadrt oneshot count=2	# spindle fwd/rev (spindle.hal)
+loadrt and2 count=4	# 0,1 spindle fwd/rev (spindle.hal)
+			# 2,3 mist/flood (_postgui.hal)
+loadrt not count=1	# spindle.hal
+loadrt or2 count=2	# 0,1 mist/flood (_postgui.hal)
+loadrt comp count=1
 
 # pin aliases
 # param aliases
@@ -138,7 +144,7 @@ setp statespace_3.1.D-0-1		0.0000000000e+00
 setp statespace_3.1.K-0-0		-2.6983626313e-03
 setp statespace_3.1.K-1-0		-1.1854009756e-02
 setp statespace_3.1.K-2-0		1.3721326716e-01
-setp statespace_3.1.limit-0		6.5
+setp statespace_3.1.limit-0		7.5
 
 setp etherdrive.1.angle_offset		0
 setp etherdrive.1.limit-0		0.44
@@ -147,7 +153,7 @@ setp etherdrive.1.P			16
 setp etherdrive.1.I			0.2
 setp etherdrive.1.L			1
 setp etherdrive.1.overvoltage		160
-setp etherdrive.1.overcurrent		7
+setp etherdrive.1.overcurrent		8
 setp etherdrive.1.encoder		0
 
 setp etherdrive.2.overcurrent		2
@@ -167,15 +173,15 @@ addf scale.1 servo-thread
 addf limit1.0 servo-thread
 
 # parport.0.pin-02-out	-> 101 FAN kast
-# parport.0.pin-03-out	-> 104 K2 (unused) Koelpomp?
+# parport.0.pin-03-out	-> 104 K2 coolant
 # parport.0.pin-04-out	-> 105 waylube pump (On when using the spindle)
 net spindle-on spindle.0.on => parport.0.pin-04-out 
 # parport.0.pin-05-out	-> 106 VFD power 
 # 	connected to J0:enable
-# etherdrive.1.digout-9 -> 110V enable ^^^^ (turns on when drive1 is in lock)
-setp etherdrive.1.digout-9 1
 
-# etherdrive.1.digout-8 -> coolant?
+# etherdrive.1.digout-9 -> 110V enable (turns on when drive1 is in lock)
+setp etherdrive.1.digout-9 1 
+# etherdrive.1.digout-8 -> mist
 # etherdrive.1.in-0	-> JOG 1/100
 # etherdrive.1.in-1	-> JS down
 # etherdrive.1.in-2	-> JOG 1/1
@@ -184,6 +190,7 @@ setp etherdrive.1.digout-9 1
 # etherdrive.1.in-5	-> SPINDLE handle
 # etherdrive.1.in-6	-> SPINDLE L/R
 # etherdrive.1.in-7	-> POWER ON
+
 # etherdrive.2.Irotor-0	-> VFD 0..10V spindle-load (4095=100%)
 # etherdrive.2.Iset-0	-> VFD 0..10V setpoint (4095==10V)
 # etherdrive.2.digout-0	-> VFD RES reset
@@ -283,3 +290,4 @@ net jog-x-count etherdrive.0.position2  axis.x.jog-counts
 setp axis.x.jog-enable 1
 net jog-z-count etherdrive.1.position2  axis.z.jog-counts
 setp axis.z.jog-enable 1
+

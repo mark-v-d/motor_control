@@ -81,7 +81,7 @@
                         <property name="hexpand">True</property>
                         <property name="bg-color">#808080808080</property>
                         <property name="force-height">20</property>
-                        <property name="max">15</property>
+                        <property name="max">6</property>
                         <property name="show-limits">False</property>
                         <property name="target-color">#808000008080</property>
                         <property name="text-template">%.1f</property>
@@ -127,7 +127,7 @@
                         <property name="hexpand">True</property>
                         <property name="bg-color">#808080808080</property>
                         <property name="force-height">20</property>
-                        <property name="max">15</property>
+                        <property name="max">6</property>
                         <property name="show-limits">False</property>
                         <property name="target-color">#808000008080</property>
                         <property name="text-template">%.1f</property>
