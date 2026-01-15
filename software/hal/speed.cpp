@@ -47,6 +47,7 @@ class speed_t {
     int32_t old;
     int32_t latched_index;
     int32_t old_index;
+    int32_t index_d;
 public:
     bool init(int i) {
 	std::string prefix="speed."+std::to_string(i)+".";
@@ -104,7 +105,7 @@ public:
 	    *at_speed=cmd<f*s && s<f*cmd;
 	}
 
-	if(*index_enable && *index) {
+	if(*index_enable && *index!=index_d) {
 	    latched_index=*index;
 	    *index_enable=0;
 	}
@@ -118,6 +119,7 @@ public:
 		(*index_fails)++;
 	    }
 	}
+	index_d=*index;
     }
 };
 
