@@ -30,8 +30,8 @@ net Imonitor_X_s etherdrive.0.Irotor-1 => abs.0.in
 net Imonitor_Z_s etherdrive.1.Irotor-1 => abs.1.in
 net Imonitor_X_a abs.0.out lowpass.1.in
 net Imonitor_Z_a abs.1.out lowpass.2.in
-net Imonitor_X lowpass.1.out axis_load2.load_x
-net Imonitor_Z lowpass.2.out axis_load2.load_z
+net Imonitor_X lowpass.1.out axis_load2.load_x motion.analog-in-00 
+net Imonitor_Z lowpass.2.out axis_load2.load_z motion.analog-in-01
 
 addf abs.0 servo-thread
 addf abs.1 servo-thread

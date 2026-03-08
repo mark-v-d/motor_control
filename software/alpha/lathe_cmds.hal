@@ -312,3 +312,6 @@ setp axis.x.jog-enable 1
 net jog-z-count etherdrive.1.position2  axis.z.jog-counts
 setp axis.z.jog-enable 1
 
+#
+# M66 connections
+#
