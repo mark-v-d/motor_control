@@ -16,3 +16,4 @@ net FanOverload etherdrive.0.digin-3 drive_status.fan_fuse
 net SpindleOverload etherdrive.0.digin-0 drive_status.spindle_fuse
 net CoolantOverload etherdrive.0.digin-2 drive_status.coolant_fuse
 net SlideLube etherdrive.0.digin-1 drive_status.slide_lube
+net speed_select drive_status.high_speed => mux2.0.sel

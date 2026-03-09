@@ -42,6 +42,7 @@ loadrt speed count=1
 loadrt scale count=5
 loadrt limit1 count=1
 loadrt mux4 count=1
+loadrt mux2 count=1
 loadrt debounce cfg=8
 loadrt lowpass count=3
 loadrt abs count=2
@@ -51,7 +52,7 @@ loadrt and2 count=4	# 0,1 spindle fwd/rev (spindle.hal)
 loadrt not count=1	# spindle.hal
 loadrt or2 count=2	# 0,1 mist/flood (_postgui.hal)
 loadrt comp count=1
-loadrt lincurve count=1 personality=6
+loadrt lincurve count=2 personality=6,6
 
 # pin aliases
 # param aliases
@@ -171,8 +172,10 @@ addf parport.write-all servo-thread
 addf speed.compute servo-thread
 addf scale.0 servo-thread
 addf scale.1 servo-thread
-addf limit1.0 servo-thread
 addf lincurve.0 servo-thread
+addf lincurve.1 servo-thread
+addf mux2.0 servo-thread
+addf limit1.0 servo-thread
 
 # parport.0.pin-02-out	-> 101 FAN kast
 # parport.0.pin-03-out	-> 104 K2 coolant
@@ -209,7 +212,7 @@ setp speed.0.maxtime 1
 setp speed.0.at_speed_factor 1.05
 setp speed.0.cpr 4096
 
-net speed-cmd spindle.0.speed-out-abs => scale.0.in lincurve.0.in
+net speed-cmd spindle.0.speed-out-abs => scale.0.in lincurve.0.in lincurve.1.in
 setp scale.0.gain 2.15331
 setp scale.0.offset -171
 #net speed-scale-out scale.0.out => limit1.0.in
@@ -227,7 +230,23 @@ setp lincurve.0.x-val-05 465
 setp lincurve.0.y-val-05 800
 setp lincurve.0.x-val-05 2000
 setp lincurve.0.y-val-05 4095
-net speed-curve-out lincurve.0.out => limit1.0.in
+net low-speed-curve-out lincurve.0.out => mux2.0.in0
+setp lincurve.1.x-val-00 210
+setp lincurve.1.x-val-01 253.75
+setp lincurve.1.x-val-02 350
+setp lincurve.1.x-val-03 493.5
+setp lincurve.1.x-val-04 659.75	
+setp lincurve.1.x-val-05 813.75
+setp lincurve.1.x-val-05 3500
+setp lincurve.1.y-val-00 50
+setp lincurve.1.y-val-01 100
+setp lincurve.1.y-val-02 225
+setp lincurve.1.y-val-03 400
+setp lincurve.1.y-val-04 600
+setp lincurve.1.y-val-05 800
+setp lincurve.1.y-val-05 4095
+net high-speed-curve-out lincurve.1.out => mux2.0.in1
+net speed-curve-out mux2.0.out => limit1.0.in
 setp limit1.0.min 0
 setp limit1.0.max 4095
 net speed-limit limit1.0.out => etherdrive.2.Iset-0
