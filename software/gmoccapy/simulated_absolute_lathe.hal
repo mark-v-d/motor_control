@@ -1,0 +1,21 @@
+# Simulated absolute encoders, modelled on absolute_index in ../alpha:
+# as soon as a joint's amplifier is enabled (machine on) and the joint is
+# not homed yet, request a home. With HOME_ABSOLUTE_ENCODER = 2 in the
+# ini this sets the position immediately, without any movement.
+
+loadrt not  names=abs_x_not,abs_z_not
+loadrt and2 names=abs_x_home,abs_z_home
+addf abs_x_not  servo-thread
+addf abs_z_not  servo-thread
+addf abs_x_home servo-thread
+addf abs_z_home servo-thread
+
+net J0:is-homed halui.joint.0.is-homed  => abs_x_not.in
+net J0:not-homed abs_x_not.out          => abs_x_home.in0
+net J0:enable   joint.0.amp-enable-out  => abs_x_home.in1
+net J0:home     abs_x_home.out          => halui.joint.0.home
+
+net J1:is-homed halui.joint.1.is-homed  => abs_z_not.in
+net J1:not-homed abs_z_not.out          => abs_z_home.in0
+net J1:enable   joint.1.amp-enable-out  => abs_z_home.in1
+net J1:home     abs_z_home.out          => halui.joint.1.home
