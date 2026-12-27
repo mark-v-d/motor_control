@@ -3,6 +3,7 @@
 #include "rtapi_app.h"
 #endif
 #include "hal.h"
+#include "hal_pin.hh"
 
 #include "ss.h"
 
@@ -27,37 +28,37 @@ constexpr int outputs=1;
 /******************************************************************************/
 class speed_voltage_t {
     // Inputs
-    hal_float_t *speed;		// Setpoint for speed
-    hal_float_t *acceleration;	// Limit acceleration
+    hal_pin_real speed;		// Setpoint for speed
+    hal_pin_real acceleration;	// Limit acceleration
 
-    hal_float_t *Vservo;	// Supply voltage of motor drive
-    hal_float_t *Vrotor;	// Imaginary part off rotor voltage
-    hal_float_t *Imax;		// Maximum motor current
-    hal_float_t *Irotor[2];	// Actual motor current
+    hal_pin_real Vservo;	// Supply voltage of motor drive
+    hal_pin_real Vrotor;	// Imaginary part off rotor voltage
+    hal_pin_real Imax;		// Maximum motor current
+    hal_pin_real Irotor[2];	// Actual motor current
 
-    hal_s32_t	*position;	// Encoder of spindle
-    hal_u32_t	*position_per_rev;// Encoder increments per revolution
-    hal_bit_t	*index_enable;	// For threading
-    hal_bit_t	*index;		// For threading
+    hal_pin_s32 position;	// Encoder of spindle
+    hal_pin_u32 position_per_rev;// Encoder increments per revolution
+    hal_pin_bool index_enable;	// For threading
+    hal_pin_bool index;		// For threading
 
-    hal_float_t *gain_P;	// proportional gain
-    hal_float_t *gain_I;	// integrating gain
-    hal_float_t *gain_L;	// limiting gain
+    hal_pin_real gain_P;	// proportional gain
+    hal_pin_real gain_I;	// integrating gain
+    hal_pin_real gain_L;	// limiting gain
 
-    hal_float_t *emf_start;	// Minimal speed for EMF reduction
-    hal_float_t *emf_scale;	// EMF reduction scaling
+    hal_pin_real emf_start;	// Minimal speed for EMF reduction
+    hal_pin_real emf_scale;	// EMF reduction scaling
 
 
     // Outputs
-    hal_float_t *Iout[2];	// Motor current
-    hal_bit_t	*at_speed;	// Setpoint achieved
-    hal_float_t	*revs;		// Number of revolutions
-    hal_float_t	*speed_fb;	// Measured speed (rps)
-    hal_float_t	*I_fb;		// Measured current (for display)
-    hal_float_t	*V_fb;		// Measured Voltage
-    hal_float_t	*speed_rpm;	// Measured speed (rpm)
+    hal_pin_real Iout[2];	// Motor current
+    hal_pin_bool at_speed;	// Setpoint achieved
+    hal_pin_real revs;		// Number of revolutions
+    hal_pin_real speed_fb;	// Measured speed (rps)
+    hal_pin_real I_fb;		// Measured current (for display)
+    hal_pin_real V_fb;		// Measured Voltage
+    hal_pin_real speed_rpm;	// Measured speed (rpm)
 
-    hal_float_t *debug;
+    hal_pin_real debug;
 
     int32_t old_position;	// Used for speed measurement
     double revs_offset;	// by index
@@ -75,19 +76,8 @@ public:
 	old_position=0;
 
 	std::string prefix="speed_controller."+std::to_string(i)+".";
-	auto pin=[&](hal_pin_dir_t dir,std::string name, auto p) {
-	    *p=nullptr;
-	    using T=decltype(p);
-	    if constexpr(std::is_same_v<T,hal_float_t**>)
-		return hal_pin_float_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_s32_t**>)
-		return hal_pin_s32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_u32_t**>)
-		return hal_pin_u32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_bit_t**>)
-		return hal_pin_bit_new((prefix+name).c_str(),dir,p,comp_id);
-	    else
-		return 1;
+	auto pin=[&](hal_pdir_t dir,std::string name, auto p) {
+	    return p->create(comp_id,dir,(prefix+name).c_str());
 	};
 	return
 	    pin(HAL_IN, "speed", &speed) ||
@@ -224,7 +214,7 @@ extern "C" int rtapi_app_main(void)
 
     if(!r)
 	r = hal_export_funct("speed_controller.compute", compute, NULL,
-	    1, 0, comp_id);
+	    0, comp_id);
     if(r) {
         hal_exit(comp_id);
     } else {

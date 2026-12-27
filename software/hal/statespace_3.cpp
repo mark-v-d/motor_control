@@ -3,6 +3,7 @@
 #include "rtapi_app.h"
 #endif
 #include "hal.h"
+#include "hal_pin.hh"
 
 #include "ss.h"
 
@@ -27,20 +28,20 @@ constexpr int outputs=1;
 
 /******************************************************************************/
 struct comp_state {
-    hal_s32_t *in[inputs];
-    hal_float_t *scale[inputs];
-    hal_float_t *setpoint;
-    hal_bit_t *enable;
-    hal_float_t *error[inputs];
-    hal_float_t *out[outputs];
-    hal_float_t *position[inputs];
+    hal_pin_s32 in[inputs];
+    hal_pin_real scale[inputs];
+    hal_pin_real setpoint;
+    hal_pin_bool enable;
+    hal_pin_real error[inputs];
+    hal_pin_real out[outputs];
+    hal_pin_real position[inputs];
 
-    std::array<hal_float_t*,order*order> A;
-    std::array<hal_float_t*,order*inputs> B;
-    std::array<hal_float_t*,order*outputs> C;
-    std::array<hal_float_t*,inputs*outputs> D;
-    std::array<hal_float_t*,order*outputs> K;
-    std::array<hal_float_t*,outputs> limit;
+    std::array<hal_pin_real,order*order> A;
+    std::array<hal_pin_real,order*inputs> B;
+    std::array<hal_pin_real,order*outputs> C;
+    std::array<hal_pin_real,inputs*outputs> D;
+    std::array<hal_pin_real,order*outputs> K;
+    std::array<hal_pin_real,outputs> limit;
 
     double old_setpoint;
     ss_t<order,inputs,outputs> controller;
@@ -50,17 +51,8 @@ struct comp_state {
 	sprintf(buffer,"statespace_3.%d.",i);
 	std::string prefix{buffer};
 
-	auto pin=[&](hal_pin_dir_t dir,std::string name, auto p) {
-	    *p=nullptr;
-	    using T=decltype(p);
-	    if constexpr(std::is_same_v<T,hal_float_t**>)
-		return hal_pin_float_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_s32_t**>)
-		return hal_pin_s32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_bit_t**>)
-		return hal_pin_bit_new((prefix+name).c_str(),dir,p,comp_id);
-	    else
-		return 1;
+	auto pin=[&](hal_pdir_t dir,std::string name, auto p) {
+	    return p->create(comp_id,dir,(prefix+name).c_str());
 	};
 	int fail=
 	    pin(HAL_IN, "enable", &enable) ||
@@ -179,7 +171,7 @@ extern "C" int rtapi_app_main(void)
 
     // Export the send-sync function
     if(!r)
-	r = hal_export_funct("statespace_3.compute", compute,NULL, 1, 0, comp_id);
+	r = hal_export_funct("statespace_3.compute", compute,NULL, 0, comp_id);
     if(r) {
         hal_exit(comp_id);
     } else {

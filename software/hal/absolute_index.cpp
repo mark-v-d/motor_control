@@ -3,6 +3,7 @@
 #include "rtapi_app.h"
 #endif
 #include "hal.h"
+#include "hal_pin.hh"
 #include <vector>
 #include <cmath>
 
@@ -22,26 +23,26 @@ using namespace std::string_literals;
 /******************************************************************************/
 class absolute_index_t {
     // Inputs
-    hal_float_t *pos_fb;	// Position from joint.?.pos-fb
-    hal_float_t *scale;		// Factor to scale mm to encoder units
+    hal_pin_real pos_fb;	// Position from joint.?.pos-fb
+    hal_pin_real scale;		// Factor to scale mm to encoder units
 
-    hal_s32_t	*position_in;	// Encoder counter
-    hal_s32_t	*index;		// 0 -> index not seen, 1 -> index seen
-    hal_s32_t	*counts_per_index; // counts per index (only 0x10000 is tested)
+    hal_pin_s32 position_in;	// Encoder counter
+    hal_pin_s32 index;		// 0 -> index not seen, 1 -> index seen
+    hal_pin_s32 counts_per_index; // counts per index (only 0x10000 is tested)
 
-    hal_bit_t	*enable;	// joint.?.amp-enable-out
-    hal_bit_t	*is_homed;	// joint.?.is-homed
+    hal_pin_bool enable;	// joint.?.amp-enable-out
+    hal_pin_bool is_homed;	// joint.?.is-homed
 
     // Outputs
-    hal_u32_t *debug_fb;
-    hal_u32_t *debug_out;
-    hal_u32_t *debug_real;
-    hal_float_t	*offset;	// Measured distance between POSITION_FILE
+    hal_pin_u32 debug_fb;
+    hal_pin_u32 debug_out;
+    hal_pin_u32 debug_real;
+    hal_pin_real offset;	// Measured distance between POSITION_FILE
 				// and the actual position from the encoder
-    hal_s32_t	*position_out;	// encoder counter corrected to absolute
+    hal_pin_s32 position_out;	// encoder counter corrected to absolute
 				// position
-    hal_s32_t	*index_count;	// Used to trigger halscope
-    hal_bit_t	*home;		// joint.?.home Used to home the joint
+    hal_pin_s32 index_count;	// Used to trigger halscope
+    hal_pin_bool home;		// joint.?.home Used to home the joint
 				// when the index has been passed
 
     int32_t correction;
@@ -54,19 +55,8 @@ class absolute_index_t {
 public:
     bool init(int i) {
 	std::string prefix="absolute_index."+std::to_string(i)+".";
-	auto pin=[&](hal_pin_dir_t dir,std::string name, auto p) {
-	    *p=nullptr;
-	    using T=decltype(p);
-	    if constexpr(std::is_same_v<T,hal_float_t**>)
-		return hal_pin_float_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_s32_t**>)
-		return hal_pin_s32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_u32_t**>)
-		return hal_pin_u32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_bit_t**>)
-		return hal_pin_bit_new((prefix+name).c_str(),dir,p,comp_id);
-	    else
-		return 1;
+	auto pin=[&](hal_pdir_t dir,std::string name, auto p) {
+	    return p->create(comp_id,dir,(prefix+name).c_str());
 	};
 	timer=10000;
 	was_homed=0;
@@ -172,7 +162,7 @@ extern "C" int rtapi_app_main(void)
 
     if(!r)
 	r = hal_export_funct("absolute_index.compute", compute, NULL,
-	    1, 0, comp_id);
+	    0, comp_id);
     if(r) {
         hal_exit(comp_id);
     } else {

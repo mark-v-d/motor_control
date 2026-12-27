@@ -3,6 +3,7 @@
 #include "rtapi_app.h"
 #endif
 #include "hal.h"
+#include "hal_pin.hh"
 
 static int comp_id;
 
@@ -32,38 +33,38 @@ raw_socket skt;
 /******************************************************************************/
 struct comp_state {
     // input pins
-    hal_float_t *Iset[2];
-    hal_bit_t *enable;
-    hal_bit_t *digout[10];
-    hal_u32_t *encoder;
-    hal_u32_t *poles;
-    hal_float_t *angle_offset;
-    hal_float_t *limit[2];
-    hal_float_t *P;
-    hal_float_t *I;
-    hal_float_t *L;
-    hal_float_t *overvoltage;
-    hal_float_t *overcurrent;
+    hal_pin_real Iset[2];
+    hal_pin_bool enable;
+    hal_pin_bool digout[10];
+    hal_pin_u32 encoder;
+    hal_pin_u32 poles;
+    hal_pin_real angle_offset;
+    hal_pin_real limit[2];
+    hal_pin_real P;
+    hal_pin_real I;
+    hal_pin_real L;
+    hal_pin_real overvoltage;
+    hal_pin_real overcurrent;
 
     // output pins
-    hal_s32_t *position;
-    hal_s32_t *position2;
-    hal_s32_t *index;
-    hal_s32_t *index2;
-    hal_float_t *Irotor[2];
-    hal_float_t *Vrotor[2];
-    hal_float_t *angle;
-    hal_float_t *Vservo;
-    hal_u32_t *encoder_invalid;
-    hal_u32_t *encoder_missing;
-    hal_u32_t *pending;
-    hal_u32_t *drive_rx;
-    hal_s32_t *timer_delta;
-    hal_s32_t *dt;
-    hal_bit_t *digin[8];
-    hal_u32_t *digin_all;
-    hal_bit_t *unconfigured;
-    hal_float_t *vthermistor;
+    hal_pin_s32 position;
+    hal_pin_s32 position2;
+    hal_pin_s32 index;
+    hal_pin_s32 index2;
+    hal_pin_real Irotor[2];
+    hal_pin_real Vrotor[2];
+    hal_pin_real angle;
+    hal_pin_real Vservo;
+    hal_pin_u32 encoder_invalid;
+    hal_pin_u32 encoder_missing;
+    hal_pin_u32 pending;
+    hal_pin_u32 drive_rx;
+    hal_pin_s32 timer_delta;
+    hal_pin_s32 dt;
+    hal_pin_bool digin[8];
+    hal_pin_u32 digin_all;
+    hal_pin_bool unconfigured;
+    hal_pin_real vthermistor;
 
     bool valid;
     double thermistor=0;
@@ -71,19 +72,8 @@ struct comp_state {
 
     void init(int i) {
 	std::string prefix="etherdrive."+std::to_string(i)+".";
-	auto pin=[&](hal_pin_dir_t dir,std::string name, auto p) {
-	    *p=nullptr;
-	    using T=decltype(p);
-	    if constexpr(std::is_same_v<T,hal_float_t**>)
-		return hal_pin_float_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_s32_t**>)
-		return hal_pin_s32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_u32_t**>)
-		return hal_pin_u32_new((prefix+name).c_str(),dir,p,comp_id);
-	    else if constexpr(std::is_same_v<T,hal_bit_t**>)
-		return hal_pin_bit_new((prefix+name).c_str(),dir,p,comp_id);
-	    else
-		return 1;
+	auto pin=[&](hal_pdir_t dir,std::string name, auto p) {
+	    return p->create(comp_id,dir,(prefix+name).c_str());
 	};
 	int ok=
 	    !pin(HAL_IN, "Iset-0", &Iset[0]) &&
@@ -307,9 +297,9 @@ extern "C" int rtapi_app_main(void)
 
     // Export the send-sync function
     if(!r)
-	r = hal_export_funct("etherdrive.sync", sync, NULL, 1, 0, comp_id);
+	r = hal_export_funct("etherdrive.sync", sync, NULL, 0, comp_id);
     if(!r)
-	r = hal_export_funct("etherdrive.send", send, NULL, 1, 0, comp_id);
+	r = hal_export_funct("etherdrive.send", send, NULL, 0, comp_id);
     if(r) {
         hal_exit(comp_id);
     } else {
