@@ -32,6 +32,7 @@ class absolute_index_t {
 
     hal_pin_bool enable;	// joint.?.amp-enable-out
     hal_pin_bool is_homed;	// joint.?.is-homed
+    hal_pin_real motor_offset;	// joint.?.motor-offset
 
     // Outputs
     hal_pin_u32 debug_fb;
@@ -44,6 +45,11 @@ class absolute_index_t {
     hal_pin_s32 index_count;	// Used to trigger halscope
     hal_pin_bool home;		// joint.?.home Used to home the joint
 				// when the index has been passed
+    hal_pin_real home_offset_out; // ini.?.home_offset Since LinuxCNC 2.10
+				// homing with HOME_ABSOLUTE_ENCODER clears the
+				// motor offset loaded from the POSITION_FILE
+				// and sets it to -HOME_OFFSET. Feeding back
+				// -motor_offset keeps the position of 2.9.
 
     int32_t correction;
     int32_t position_d1;
@@ -70,6 +76,7 @@ public:
 
 	    pin(HAL_IN, "enable", &enable) ||
 	    pin(HAL_IN, "is-homed", &is_homed) ||
+	    pin(HAL_IN, "motor-offset", &motor_offset) ||
 
 	    pin(HAL_OUT, "debug_fb", &debug_fb) ||
 	    pin(HAL_OUT, "debug_out", &debug_out) ||
@@ -78,10 +85,14 @@ public:
 	    pin(HAL_OUT, "position-out", &position_out) ||
 	    pin(HAL_OUT, "index_count", &index_count) ||
 	    pin(HAL_OUT, "home", &home) ||
+	    pin(HAL_OUT, "home-offset", &home_offset_out) ||
 	    0;
     }
 
     auto compute(long) {
+	if(!*is_homed)
+	    *home_offset_out=-*motor_offset;
+
 	double SCALE=*scale;
 	int32_t pos_fb_i=int32_t(*pos_fb*SCALE);
 	*debug_fb=pos_fb_i;

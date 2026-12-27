@@ -273,6 +273,8 @@ net J0:pos-index absolute_index.0.position-out => statespace_3.0.in-0
 net J0:pos-joint joint.0.pos-fb => absolute_index.0.pos-fb
 net J0:home absolute_index.0.home => halui.joint.0.home
 net J0:is-homed halui.joint.0.is-homed => absolute_index.0.is-homed
+net J0:motor-offset joint.0.motor-offset => absolute_index.0.motor-offset
+net J0:home-offset absolute_index.0.home-offset => ini.0.home_offset
 
 net J1:pos-cmd joint.1.motor-pos-cmd	=> statespace_3.1.setpoint
 net J1:pos-dro statespace_3.1.position-0 => joint.1.motor-pos-fb
@@ -284,6 +286,8 @@ net J1:pos-index absolute_index.1.position-out => statespace_3.1.in-0
 net J1:pos-joint joint.1.pos-fb => absolute_index.1.pos-fb
 net J1:home absolute_index.1.home => halui.joint.1.home
 net J1:is-homed halui.joint.1.is-homed => absolute_index.1.is-homed
+net J1:motor-offset joint.1.motor-offset => absolute_index.1.motor-offset
+net J1:home-offset absolute_index.1.home-offset => ini.1.home_offset
 
 loadrt logic count=1 personality=0x1203
 addf logic.0 servo-thread
