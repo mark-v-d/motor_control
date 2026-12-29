@@ -1,0 +1,16 @@
+; Common epilogue: back to feed per minute, constant rpm and the
+; diameter mode that was active before the cycle.  The spindle keeps
+; running, except after a CSS cycle: G97 would reuse the S word (m/min)
+; as rpm, so then the spindle is stopped.
+;   #1 diameter mode returned by g7x_cycle_begin
+o<g7x_cycle_end> sub
+G94
+o10 if [#<_spindle_rpm_mode> EQ 0]
+  M5
+  G97
+o10 endif
+o11 if [#1 NE 0]
+  G7
+o11 endif
+o<g7x_cycle_end> endsub
+M2

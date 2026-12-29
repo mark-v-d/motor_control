@@ -1,0 +1,30 @@
+; Common prologue for the G7x_cycle "Do One" cycles.
+; Switches to radius mode (all cycle maths is done in radius),
+; absolute, mm, feed per rev, and starts the spindle.
+;   #1 rpm (with CSS: maximum rpm)  0 = keep the running spindle
+;   #2 CSS in m/min                 0 = constant rpm
+; Returns the previous diameter mode, so g7x_cycle_end can restore it.
+o<g7x_cycle_begin> sub
+#<dmode> = #<_lathe_diameter_mode>
+G8 G18 G90 G21 G40 G95
+o10 if [#2 GT 0]
+  o11 if [#1 LE 0]
+    (abort, CSS needs a maximum RPM)
+  o11 endif
+  G96 D#1 S#2 M3
+o10 elseif [#1 GT 0]
+  G97 S#1 M3
+o10 else
+  ; keep the running spindle; only the task can check that it runs
+  o12 if [#<_task> EQ 1]
+    o13 if [#<_spindle_on> EQ 0]
+      (abort, Spindle is not running: enter an RPM)
+    o13 endif
+  o12 else
+    ; the preview always sees the spindle stopped: give it a speed,
+    ; or it refuses feed per rev moves
+    S1000 M3
+  o12 endif
+o10 endif
+o<g7x_cycle_begin> endsub [#<dmode>]
+M2

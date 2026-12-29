@@ -9,7 +9,7 @@
 [RS274NGC]
 	PARAMETER_FILE = lathe.var
 	RS274NGC_STARTUP_CODE = G18 G21 G40 G49 G54 G80 G90 G94 G7 M9 M5 G64 P0.001
-	SUBROUTINE_PATH=/home/mark/nc_files/macros
+	SUBROUTINE_PATH=/home/mark/nc_files/macros:g7x_cycles
 
 [EMCMOT]
 	EMCMOT = motmod

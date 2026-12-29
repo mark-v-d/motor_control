@@ -1,0 +1,42 @@
+; One pass of g7x_cycle_profile (radius mode is already active), towards the chuck.
+;   #1 X1 #2 Z1 #3 X2 #4 Z2 (radius)  #5 arc radius (0 = line)  #6 2/3 = G2/G3
+;   #7 feed  #8 X outside the stock
+;   #9 compensation: 0 = off, 41 = G41, 42 = G42
+;   #10 -1 turning, +1 boring   #11 Z of the lead-in start (tailstock side)
+;   #12 room: clearance + nose diameter
+; The pass comes in at X1 at Z #11, runs along Z to Z1 (the lead-in), follows
+; the contour to Z2 and leaves it straight outwards.  The entry and exit
+; points lie at least #12 outside the contour: a compensated entry move
+; must be longer than the nose radius.
+o<g7x_cycle_profile_pass> sub
+#<xin> = #8
+#<t> = [#1 - #10 * #12]
+o1 if [[#10 * [#<t> - #<xin>]] LT 0]
+  #<xin> = #<t>
+o1 endif
+#<xout> = #8
+#<t> = [#3 - #10 * #12]
+o2 if [[#10 * [#<t> - #<xout>]] LT 0]
+  #<xout> = #<t>
+o2 endif
+G0 Z#11
+G0 X#<xin>
+o3 if [#9 EQ 41]
+  G41
+o3 elseif [#9 EQ 42]
+  G42
+o3 endif
+G1 X#1 F#7
+G1 Z#2
+o10 if [#5 LE 0]
+  G1 X#3 Z#4
+o10 elseif [#6 EQ 2]
+  G2 X#3 Z#4 R#5
+o10 else
+  G3 X#3 Z#4 R#5
+o10 endif
+G1 X#<xout>
+G40
+G0 X#<xout>
+o<g7x_cycle_profile_pass> endsub
+M2

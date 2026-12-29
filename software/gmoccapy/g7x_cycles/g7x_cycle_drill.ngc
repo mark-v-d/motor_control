@@ -1,0 +1,37 @@
+; DRILL: peck drill on the centre line (X0).
+;   #1 Z begin (face)  #2 Z end (depth)  #3 peck depth (0 = no pecking)
+;   #4 feed mm/rev  #5 rpm  #6 clearance  #7 0 = full retract, 1 = chip break
+o<g7x_cycle_drill> sub
+o1 if [#2 GE #1]
+  (abort, Z end must be below Z begin)
+o1 endif
+o2 if [#4 LE 0]
+  (abort, Feed must be larger than 0)
+o2 endif
+o<g7x_cycle_begin> call [#5] [0]
+#<dmode> = #<_value>
+#<zapp> = [#1 + #6]
+G0 Z#<zapp>
+G0 X0
+o10 if [#3 LE 0]
+  G1 Z#2 F#4
+o10 else
+  #<cur> = #1
+  o20 while [#<cur> GT [#2 + 0.0001]]
+    G0 Z[#<cur> + 0.2]
+    #<cur> = [#<cur> - #3]
+    o21 if [#<cur> LT #2]
+      #<cur> = #2
+    o21 endif
+    G1 Z#<cur> F#4
+    o22 if [#7 EQ 0]
+      G0 Z#<zapp>
+    o22 else
+      G0 Z[#<cur> + 0.2]
+    o22 endif
+  o20 endwhile
+o10 endif
+G0 Z#<zapp>
+o<g7x_cycle_end> call [#<dmode>]
+o<g7x_cycle_drill> endsub
+M2
