@@ -32,6 +32,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Gdk, GLib
 
+import hal
 import linuxcnc
 
 try:
@@ -275,8 +276,45 @@ def _check_cut(v):
         raise ValueError("Feed must be larger than 0")
     if v["clr"] <= 0:
         raise ValueError("Clearance must be larger than 0")
-    if v["css"] <= 0 and v["rpm"] < 0:
+    _check_spindle(v)
+
+
+def _check_spindle(v):
+    if v.get("css", 0) > 0 and v["rpm"] <= 0:
+        raise ValueError("CSS needs a maximum RPM")
+    if v["rpm"] < 0:
         raise ValueError("RPM cannot be negative")
+
+
+def check_sub(event, v):
+    """The checks of the cycles that are a subroutine call: the generated
+    g-code has none, so bad values are refused here."""
+    if event == "drill":
+        if v["ze"] >= v["zb"]:
+            raise ValueError("Z END must be below Z BEGIN")
+        if v["feed"] <= 0:
+            raise ValueError("Feed must be larger than 0")
+        _check_spindle(v)
+    elif event == "groove":
+        if v["tw"] <= 0:
+            raise ValueError("Tool width must be larger than 0")
+        if v["w"] < v["tw"]:
+            raise ValueError("Groove is narrower than the tool")
+        if v["feed"] <= 0:
+            raise ValueError("Feed must be larger than 0")
+        _check_spindle(v)
+    elif event == "thread":
+        if v["pitch"] <= 0:
+            raise ValueError("Pitch must be larger than 0")
+        if v["rpm"] <= 0:
+            raise ValueError("Threading needs an RPM")
+
+
+def tool_check(tool):
+    """The only check in a written cycle: it was made for tool T<tool>."""
+    return ["o900 if [#5400 NE %d]" % tool,
+            "  (abort, This cycle was made for T%d: press GO or LOAD again with the loaded tool)" % tool,
+            "o900 endif"]
 
 
 # Where the nose centre lies from the controlled point, in nose radii, as
@@ -371,35 +409,26 @@ def _g7x_program(cycle, profile, xs, zs, v, comp, approach, retract, nose_factor
     #    the nose radius to D.
     #  - Orientations 5-8 control the middle of the nose on one axis: the
     #    nose reaches past it along the other axis.  nose_allowance raises
-    #    D and E for the tool the program is written for; another tool of
-    #    these orientations would need other values, so the program then
-    #    stops instead of cutting more than the G70 finish pass.
+    #    D and E for the tool the program is written for.
+    # The program is only run with the tool it was written for (the file
+    # written by GO/LOAD checks the tool number), so D and E are fixed
+    # values here.
     has_e = v.get("e") is not None
-    pre = ["#<rough_d> = [%s + %s * #5410 / 2]" % (d, _n(round(nose_factor, 4)))]
-    if has_e:
-        pre.append("#<rough_e> = %s" % _n(v["e"]))
     tool = v.get("_tool")
-    pre.append("o901 if [[#5413 GE 5] AND [#5413 LE 8]]")
+    rough_d = "[%s + %s * #5410 / 2]" % (d, _n(round(nose_factor, 4)))
+    rough_e = _n(v["e"]) if has_e else None
     if tool and 5 <= tool[0] <= 8 and geometry:
         d2, e2 = nose_allowance(geometry[0], geometry[1], tool[0], tool[1] / 2.0,
                                 v["fin"], v.get("e"))
-        pre += ["  o902 if [[#5413 NE %d] OR [ABS[#5410 - %s] GT 0.0001]]" % (tool[0], _n(tool[1])),
-                "    (abort, The allowances were set for a tool with orientation %d and "
-                "nose radius %s: press GO or LOAD again with this tool)" % (tool[0], _n(tool[1] / 2.0)),
-                "  o902 endif",
-                "  #<rough_d> = %s" % _n(d2)]
+        rough_d = _n(d2)
         if has_e:
-            pre.append("  #<rough_e> = %s" % _n(e2))
-    else:
-        pre += ["  (abort, The allowances were not set for a tool with orientation 5-8: "
-                "press GO or LOAD again with this tool)"]
-    pre.append("o901 endif")
-    rough = "%s Q100 X%s Z%s D#<rough_d> I%s R%s" % (
-        cycle, f(xs), f(zs), _n(v["doc"]), _n(v["clr"]))
+            rough_e = _n(e2)
+    rough = "%s Q100 X%s Z%s D%s I%s R%s" % (
+        cycle, f(xs), f(zs), rough_d, _n(v["doc"]), _n(v["clr"]))
     if has_e:
         # E: the allowance on the walls the passes run into, D stays
         # the allowance across the passes
-        rough += " E#<rough_e>"
+        rough += " E%s" % rough_e
     finish = "G70 Q100 X%s Z%s" % (f(xs), f(zs))
     lines = ["o100 sub"] + profile + ["o100 endsub",
              "G18 G21 G90 G40",
@@ -410,7 +439,7 @@ def _g7x_program(cycle, profile, xs, zs, v, comp, approach, retract, nose_factor
     if xsafe is not None:
         lines.append("G0 X%s" % f(xs))
     zr = zs if zsafe is None else zsafe
-    lines += pre + ["F%s" % _n(v["feed"]), rough] + moves(retract, zr, xr)
+    lines += ["F%s" % _n(v["feed"]), rough] + moves(retract, zr, xr)
     lines += ["F%s" % _n(v["ffeed"])]
     if comp:
         lines += [comp, finish, "G40"]
@@ -511,7 +540,11 @@ def g71_program(event, v):
     # loaded tool (#5410) long: with compensation the nose needs room on it
     # for the corner from the entry move and the corner into the contour.
     zl = "[%s + [%s + #5410]]" % (_n(z1), _n(clr))
-    zs = "[%s + [%s + #5410]]" % (_n(z1), _n(2 * clr))
+    # The start point lies another clearance plus nose diameter beyond the
+    # lead-in: G70 enters the compensation with the move from the start
+    # point to the lead-in, and LinuxCNC refuses an entry move that is not
+    # longer than the nose radius.
+    zs = "[%s + [%s + 2 * #5410]]" % (_n(z1), _n(2 * clr))
     # The profile starts at BEGIN and ends with a shoulder up to the stock
     # at Z END.  G71 approaches BEGIN from the start point in front of it,
     # so the part in front of Z BEGIN must already be at X BEGIN or
@@ -571,7 +604,11 @@ def g72_contour_program(event, v):
     # outside the stock in X: the lead-in, the start point further out
     sgn = "+" if side < 0 else "-"
     xl = "[%s %s 2 * [%s + #5410]]" % (_n(stock), sgn, _n(clr))
-    xs = "[%s %s 2 * [%s + #5410]]" % (_n(stock), sgn, _n(2 * clr))
+    # The start point lies another clearance plus nose diameter beyond the
+    # lead-in: G70 enters the compensation with the move from the start
+    # point to the lead-in, and LinuxCNC refuses an entry move that is not
+    # longer than the nose radius.
+    xs = "[%s %s 2 * [%s + 2 * #5410]]" % (_n(stock), sgn, _n(2 * clr))
     # G72 makes its first pass at the start Z: one depth of cut below the
     # top of the material (the tailstock end of the contour), but not
     # deeper than the finish allowance above Z END
@@ -619,7 +656,11 @@ def g72_program(v):
     # the stock Ø and in front of the stock face.
     sgn = "+" if xdir < 0 else "-"
     xl = "[%s %s 2 * [%s + #5410]]" % (_n(xb), sgn, _n(clr))
-    xs = "[%s %s 2 * [%s + #5410]]" % (_n(xb), sgn, _n(2 * clr))
+    # The start point lies another clearance plus nose diameter beyond the
+    # lead-in: G70 enters the compensation with the move from the start
+    # point to the lead-in, and LinuxCNC refuses an entry move that is not
+    # longer than the nose radius.
+    xs = "[%s %s 2 * [%s + 2 * #5410]]" % (_n(xb), sgn, _n(2 * clr))
     # G72 makes its first pass at the start Z: put that one depth of cut
     # into the stock, so it does not start with passes in the air.  The
     # start point lies outside the stock Ø, so the rapid there is clear.
@@ -921,6 +962,11 @@ class G7xCyclePanel:
         # gmoccapy polls the status every [DISPLAY]CYCLE_TIME; give it a few
         # polls to see the new program and plot it before the cycle starts
         self.load_delay = max(0.5, 3 * self._display_cycle_time())
+        # gmoccapy leaves the user tabs when the mode changes to AUTO; while
+        # this pin is set it shows them again (gmoccapy_user.py): GO keeps
+        # this panel in view, LOAD shows the normal interface
+        self.keep_user_tab = halcomp.newpin("keep-user-tab", hal.HAL_BIT, hal.HAL_OUT)
+        self._keep_job = None
 
         # Follow the machine's tool side, like gmoccapy's lathe preview:
         # front tool (view y): X+ down, back tool (view y2): X+ up; Z+ right.
@@ -1314,6 +1360,7 @@ class G7xCyclePanel:
             return g71_program(self.event, vals)
         if gen == "g72":
             return g72_program(vals)
+        check_sub(self.event, vals)
         line = self._mdi(vals)
         return [line], line
 
@@ -1417,6 +1464,7 @@ class G7xCyclePanel:
         title = EVENTS[self.event]["title"]
         try:
             lines, _summary = self._program(vals)
+            lines = tool_check(self.stat.tool_in_spindle) + lines
         except ValueError as e:
             self.status.set_text(str(e))
             return
@@ -1429,10 +1477,12 @@ class G7xCyclePanel:
         except OSError as e:
             self.status.set_text("Cannot write %s: %s" % (path, e))
             return
-        if self.stat.task_mode == linuxcnc.MODE_AUTO:
-            # gmoccapy shows its AUTO page (and leaves the user tabs) only
-            # when the mode changes to AUTO: go through MANUAL, and give
-            # gmoccapy time to see that before switching back
+        self._set_keep_user_tab(start)
+        if self.stat.task_mode == linuxcnc.MODE_AUTO and not start:
+            # LOAD: gmoccapy shows its AUTO page (and leaves the user tabs)
+            # only when the mode changes to AUTO: go through MANUAL, and give
+            # gmoccapy time to see that before switching back.  GO stays in
+            # AUTO, so the user tabs stay in view.
             self.cmd.mode(linuxcnc.MODE_MANUAL)
             self.cmd.wait_complete()
             self.switching = True
@@ -1441,6 +1491,23 @@ class G7xCyclePanel:
                              self.stops)
         else:
             self._open_cycle(path, title, start)
+
+    def _set_keep_user_tab(self, keep):
+        """Set keep-user-tab while gmoccapy sees the change to AUTO, and
+        clear it again once it has had time to, so that switching to AUTO
+        in gmoccapy itself still leaves the user tabs."""
+        if self._keep_job:
+            GLib.source_remove(self._keep_job)
+            self._keep_job = None
+        self.keep_user_tab.set(keep)
+        if keep:
+            self._keep_job = GLib.timeout_add(int(4 * self.load_delay * 1000),
+                                              self._clear_keep_user_tab)
+
+    def _clear_keep_user_tab(self):
+        self._keep_job = None
+        self.keep_user_tab.set(False)
+        return False
 
     def _open_cycle(self, path, title, start, stops=None):
         """Switch to AUTO, open the cycle and, with start, run it as soon

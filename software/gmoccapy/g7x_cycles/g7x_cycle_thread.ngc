@@ -6,12 +6,6 @@
 ;   #7 spring passes  #8 0 = external, 1 = internal
 ;   #9 rpm  #10 clearance (radius)  #11 compound angle (deg)  #12 depth degression
 o<g7x_cycle_thread> sub
-o1 if [#4 LE 0]
-  (abort, Pitch must be larger than 0)
-o1 endif
-o2 if [#9 LE 0]
-  (abort, Threading needs an RPM)
-o2 endif
 o<g7x_cycle_begin> call [#9] [0]
 #<dmode> = #<_value>
 #<d> = #5

@@ -7,15 +7,6 @@
 ;   #6 peck depth (radius, 0 = no pecking)  #7 feed mm/rev
 ;   #8 rpm (max with CSS)  #9 CSS m/min  #10 clearance (radius)
 o<g7x_cycle_groove> sub
-o1 if [#5 LE 0]
-  (abort, Tool width must be larger than 0)
-o1 endif
-o2 if [#4 LT #5]
-  (abort, Groove is narrower than the tool)
-o2 endif
-o3 if [#7 LE 0]
-  (abort, Feed must be larger than 0)
-o3 endif
 o<g7x_cycle_begin> call [#8] [#9]
 #<dmode> = #<_value>
 #<xs> = [#1 / 2]
