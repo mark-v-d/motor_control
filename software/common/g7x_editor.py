@@ -18,7 +18,11 @@ is not in the subroutine; it is kept in a comment of the file, for the
 calls shown and for the check.  Every next row is a move of the
 subroutine, a line or arc to the next point, the first one from the start
 point, optionally with a chamfer (C) or fillet (A) at its end point.  X is a
-diameter (G7).  An empty X or Z keeps that of the row before.  Instead of
+diameter (G7).  A box takes an NGC expression ([5*SIN[60]]), and the
+X/U or Z/W box of a move also ANG[a]: the line runs at a degrees to the
+centre line, towards it (a < 0) or away from it (a > 0), as far as the other
+box of the row says.  The cycle settings are kept in comments of the file
+(G7x rough / finish / spindle).  An empty X or Z keeps that of the row before.  Instead of
 X and Z a move can give U and W, increments from the point before (U of
 the diameter), as G7x reads them in the profile.  The profile
 starts at the end where the passes start and runs in the direction of the
@@ -125,9 +129,11 @@ def _binop(op, a, b):
 
 
 class _Expr:
-    def __init__(self, text):
+    def __init__(self, text, ang=None):
         self.t = re.sub(r"\s+", "", text.upper())
         self.i = 0
+        self.ang = ang          # ANG[a] -> the value of the box, or None
+        self.used_ang = False
 
     def error(self, msg):
         raise ValueError(msg)
@@ -162,6 +168,15 @@ class _Expr:
                 y = self.value_bracket()
                 self.expect("/")
                 return math.degrees(math.atan2(y, self.value_bracket()))
+            if name == "ANG":
+                self.i += 3
+                a = self.value_bracket()
+                if self.ang is None:
+                    self.error("ANG[..] can only be used in the X/U or Z/W box of a move")
+                if not -90 < a < 90:
+                    self.error("the angle of ANG must lie between -90 and 90")
+                self.used_ang = True
+                return self.ang(a)
             if name not in _FUNCS:
                 self.error("unknown function %s" % name)
             self.i += len(name)
@@ -216,16 +231,18 @@ class _Expr:
             self.error("%s cannot be worked out" % o)
 
 
-def ngc_value(text):
+def ngc_value(text, ang=None):
     """(value, the text for the g-code) of a box: a number, or an NGC
     expression.  The expression is written as typed; one that is not a
-    single value (5*SIN[60]) is put in brackets.  Raises ValueError."""
+    single value (5*SIN[60]) is put in brackets.  With ANG[a] (see
+    resolve; ang works its value out) the g-code gets the value, as the
+    interpreter does not know ANG.  Raises ValueError."""
     t = text.strip().replace(",", ".") if _NUM_RE.fullmatch(text.strip().replace(",", ".")) \
         else text.strip()
     if _NUM_RE.fullmatch(t):
         return float(t), _n(t)
     for code in (t, "[%s]" % t):
-        e = _Expr(code)
+        e = _Expr(code, ang)
         try:
             v = e.value()
         except ValueError as err:
@@ -234,21 +251,30 @@ def ngc_value(text):
         if e.i == len(e.t):
             if math.isnan(v) or math.isinf(v):
                 raise ValueError("not a finite number")
+            if e.used_ang:
+                return v, ("%.6f" % v).rstrip("0").rstrip(".")
             return v, code
         first = ValueError("'%s' is not understood" % e.t[e.i:])
     raise first
 
 
-def _num(text, what, row, allow_empty=False):
+def _num(text, what, row, allow_empty=False, ang=None, code=False):
+    """The value of a box (with code: (value, g-code text)), None for an
+    empty one if allowed."""
     t = (text or "").strip()
     if not t:
         if allow_empty:
-            return None
+            return (None, None) if code else None
         raise ValueError("Row %d: %s is empty" % (row, what))
     try:
-        return ngc_value(t)[0]
+        v = ngc_value(t, ang)
     except ValueError as e:
         raise ValueError("Row %d: %s '%s': %s" % (row, what, t, e))
+    return v if code else v[0]
+
+
+def _has_ang(text):
+    return "ANG" in re.sub(r"\s+", "", (text or "").upper())
 
 
 def _code(text):
@@ -287,11 +313,52 @@ def resolve(rows):
         g = START if i == 1 else row["g"]
         xinc = i > 1 and row.get("xm", 0) == 1
         zinc = i > 1 and row.get("zm", 0) == 1
-        xn = _num(row["x"], "U" if xinc else "X", i, allow_empty=i > 1)
-        zn = _num(row["z"], "W" if zinc else "Z", i, allow_empty=i > 1)
-        if xn is not None:
+        xw, zw = "U" if xinc else "X", "W" if zinc else "Z"
+        xang, zang = i > 1 and _has_ang(row["x"]), i > 1 and _has_ang(row["z"])
+        if xang and zang:
+            raise ValueError("Row %d: ANG in X and in Z: give the other one" % i)
+        px, pz = x, z
+        xc = zc = None
+        # ANG[a]: the line runs at a degrees to the centre line, towards it
+        # (a < 0) or away from it (a > 0); the other axis of the row gives
+        # how far.  ANG stands for the value of the box (absolute or the
+        # increment) that puts the end point on that line.
+        if not xang:
+            xn, xc = _num(row["x"], xw, i, allow_empty=i > 1, code=True)
+            if xn is not None:
+                x = x + xn if xinc else xn
+        if not zang:
+            zn, zc = _num(row["z"], zw, i, allow_empty=i > 1, code=True)
+            if zn is not None:
+                z = z + zn if zinc else zn
+        if xang:
+            if z == pz:
+                raise ValueError("Row %d: ANG in X needs a move in Z" % i)
+            def ang_x(a, dz=abs(z - pz)):
+                du = 2 * dz * math.tan(math.radians(a))      # diameter
+                return du if xinc else px + du
+            xn, xc = _num(row["x"], xw, i, ang=ang_x, code=True)
             x = x + xn if xinc else xn
-        if zn is not None:
+        if zang:
+            dr = (x - px) / 2
+            if dr == 0:
+                raise ValueError("Row %d: ANG in Z needs a move in X" % i)
+            # Z runs on in the direction of the last move in Z (towards
+            # the chuck if there was none)
+            zdir = -1.0
+            for p in reversed(out):
+                if p["z"] != pz:
+                    zdir = 1.0 if pz > p["z"] else -1.0
+                    break
+            def ang_z(a, dr=dr, zdir=zdir):
+                if a == 0 or (a > 0) != (dr > 0):
+                    raise ValueError("ANG[%s] %s the centre line, X %s it"
+                                     % (_n(a), "never reaches" if a == 0 else
+                                        "moves away from" if a > 0 else "moves to",
+                                        "moves away from" if dr > 0 else "moves to"))
+                dz = zdir * abs(dr) / math.tan(math.radians(abs(a)))
+                return dz if zinc else pz + dz
+            zn, zc = _num(row["z"], zw, i, ang=ang_z, code=True)
             z = z + zn if zinc else zn
         if i > 1 and first_move:
             first_move = False
@@ -312,44 +379,95 @@ def resolve(rows):
                 raise ValueError("Row %d: the corner size must be larger than 0" % i)
         if out and (x, z) == (out[-1]["x"], out[-1]["z"]):
             raise ValueError("Row %d does not move" % i)
-        out.append(dict(g=g, x=x, z=z, r=r, corner=corner, c=c, skip=False))
+        out.append(dict(g=g, x=x, z=z, r=r, corner=corner, c=c, skip=False,
+                        xc=xc, zc=zc))
     last = max(k for k, p in enumerate(out) if not p["skip"])
     if out[last]["corner"] != NONE:
         raise ValueError("Row %d: the last move cannot have a corner" % (last + 1))
     return out
 
 
-def sub_lines(q, name, rows, explicit=None):
-    """The lines of file <q>.ngc.  The start point (row 1) goes in a
-    comment; the subroutine holds the moves.  Each row writes only the axes
-    it gives, as the user wrote them (an empty X or Z keeps the one before:
-    the first move starts at the start point, where the cycle has moved the
-    tool), or all of them with explicit = the resolved rows."""
-    pts = explicit or resolve(rows)
+def _setting(text):
+    """A box value for a settings comment: no spaces, no parentheses."""
+    return re.sub(r"\s+", "", str(text)).replace("(", "[").replace(")", "]")
+
+
+def settings_comments(cut):
+    """The G71/G72 and G70 settings (the boxes as typed) as comments of the
+    profile file, read back by parse_settings:
+        (G7x rough: G71 D0.2 I1 E0.1 R0.5 F0.2)
+        (G7x finish: G70 F0.08 COMP=ON)
+        (G7x spindle: S800 CSS0)"""
+    rough = "G%d D%s I%s" % (cut["cycle"], _setting(cut["d"]), _setting(cut["i"]))
+    if str(cut.get("e", "")).strip():
+        rough += " E%s" % _setting(cut["e"])
+    rough += " R0.5 F%s" % _setting(cut["f"])
+    return ["(G7x rough: %s)" % rough,
+            "(G7x finish: G70 F%s COMP=%s)" % (_setting(cut["ff"]),
+                                               "ON" if cut.get("comp", 0) == 0 else "OFF"),
+            "(G7x spindle: S%s CSS%s)" % (_setting(cut["s"]), _setting(cut["css"]))]
+
+
+def parse_settings(comments):
+    """The settings (box texts, as the panel keeps them) from the comments
+    written by settings_comments; only the ones found."""
+    out = {}
+    for c in comments:
+        m = re.match(r"G7x (rough|finish|spindle):\s*(.*)", c)
+        if not m:
+            continue
+        for tok in m.group(2).split():
+            t = tok.upper()
+            if m.group(1) == "rough" and t in ("G71", "G72"):
+                out["cycle"] = int(t[1:])
+            elif t.startswith("COMP="):
+                out["comp"] = 0 if t[5:] == "ON" else 1
+            elif t.startswith("CSS"):
+                out["css"] = tok[3:]
+            elif t[:1] in "DIEF" and m.group(1) in ("rough", "finish"):
+                key = {"D": "d", "I": "i", "E": "e"}.get(t[0],
+                                                          "f" if m.group(1) == "rough" else "ff")
+                out[key] = tok[1:]
+            elif t[:1] == "S" and m.group(1) == "spindle":
+                out["s"] = tok[1:]
+    if "cycle" in out and "e" not in out:
+        out["e"] = ""           # E was not given
+    return out
+
+
+def sub_lines(q, name, rows, cut=None):
+    """The lines of file <q>.ngc.  The start point (row 1) and the cycle
+    settings (cut, the boxes as typed) go in comments; the subroutine holds
+    the moves.  Each row writes only the axes it gives, as the user wrote
+    them (an empty X or Z keeps the one before: the first move starts at the
+    start point, where the cycle has moved the tool).  A box with ANG gets
+    its value, and a comment with what was typed: (X=ANG[-60])."""
+    pts = resolve(rows)
     lines = []
     if name.strip():
         lines.append("(%s)" % name.strip().replace("(", "[").replace(")", "]"))
     lines.append("(G7x profile, written by G7x_editor.  X is a diameter: G7)")
     lines.append("(G7x start X%s Z%s: the X and Z of the cycle)"
                  % (_code(rows[0]["x"]), _code(rows[0]["z"])))
+    if cut:
+        lines += settings_comments(cut)
     lines.append("o%d sub" % q)
     for row, p in zip(rows[1:], pts[1:]):
         if p["skip"]:
             continue
-        words = ["G%d" % p["g"]]
+        words, notes = ["G%d" % p["g"]], []
         for axis, inc in (("x", "U"), ("z", "W")):
-            if explicit:
-                words.append("%s%s" % (axis.upper(), _n(p[axis])))
-            elif row[axis].strip():
+            if row[axis].strip():
                 # U and W, increments in the profile, as G7x reads them
                 letter = inc if row.get(axis + "m", 0) == 1 else axis.upper()
-                words.append("%s%s" % (letter, _code(row[axis])))
+                words.append("%s%s" % (letter, p[axis + "c"]))
+                if _has_ang(row[axis]):
+                    notes.append("(%s=%s)" % (letter, _setting(row[axis])))
         if p["r"] is not None:
-            words.append("R%s" % (_n(p["r"]) if explicit else _code(row["r"])))
+            words.append("R%s" % _code(row["r"]))
         if p["corner"] != NONE:
-            words.append("%s%s" % (CORNER_WORD[p["corner"]],
-                                   _n(p["c"]) if explicit else _code(row["c"])))
-        lines.append(" ".join(words))
+            words.append("%s%s" % (CORNER_WORD[p["corner"]], _code(row["c"])))
+        lines.append(" ".join(words + notes))
     lines.append("o%d endsub" % q)
     return lines
 
@@ -398,14 +516,17 @@ def _words(code):
 
 
 def parse_sub(text):
-    """Read a profile file back: (q, name, rows).  Reads absolute G0-G3
+    """Read a profile file back: (q, name, rows, settings), settings as
+    parse_settings gives them.  Reads absolute G0-G3
     moves with X, Z, R, A and C, as this editor writes them; raises
     ValueError on anything else that moves."""
     q, name, rows, g = None, "", [new_row(START)], 1
+    comments = []
     for raw in text.splitlines():
         line = raw.strip()
         m = re.fullmatch(r"\((.*)\)", line)
         if m and q is None:
+            comments.append(m.group(1))
             mm = re.match(r"G7x start (.*?): ", m.group(1))
             if mm:
                 w = dict(_words(mm.group(1)))
@@ -413,6 +534,9 @@ def parse_sub(text):
             elif not name and not m.group(1).startswith("G7x"):
                 name = m.group(1).strip()
             continue
+        # (X=ANG[-60]): what was typed in a box with ANG
+        typed = dict((a.upper(), v) for a, v in
+                     re.findall(r"\(([XZUWxzuw])=([^()]*)\)", line.split(";")[0]))
         code = re.sub(r"\(.*?\)", "", line.split(";")[0]).strip().upper()
         if not code:
             continue
@@ -438,7 +562,7 @@ def parse_sub(text):
                 else:
                     raise ValueError("G%s cannot be edited here" % value)
             elif letter in "XZUWRAC":
-                w[letter] = value
+                w[letter] = typed.get(letter, value)
             elif letter in "FST":
                 pass
             else:
@@ -460,7 +584,7 @@ def parse_sub(text):
                             xm=1 if "U" in w else 0, zm=1 if "W" in w else 0))
     if q is None:
         raise ValueError("No 'oNNN sub' in the file")
-    return q, name, rows
+    return q, name, rows, parse_settings(comments)
 
 
 def reverse_rows(rows):
@@ -1051,7 +1175,8 @@ class G7xEditorPanel:
                 pts = resolve(self.rows)
             except ValueError:
                 pts = None
-            if pts and row[axis].strip() and mode != row.get(axis + "m", 0):
+            if (pts and row[axis].strip() and not _has_ang(row[axis])
+                    and mode != row.get(axis + "m", 0)):
                 value = pts[self.sel][axis] - (pts[self.sel - 1][axis] if mode == 1 else 0)
                 row[axis] = _n(round(value, 4))
                 self.loading = True
@@ -1201,7 +1326,7 @@ class G7xEditorPanel:
     def _modified(self):
         """True when the editor holds something its file does not."""
         try:
-            text = "\n".join(sub_lines(self.q, self.name, self.rows)) + "\n"
+            text = "\n".join(sub_lines(self.q, self.name, self.rows, self.check)) + "\n"
         except ValueError:
             return True
         return self.opened != (self.q, text)
@@ -1242,7 +1367,7 @@ class G7xEditorPanel:
         try:
             with open(self._path(q)) as f:
                 text = f.read()
-            fq, name, rows = parse_sub(text)
+            fq, name, rows, settings = parse_sub(text)
             if fq != q:
                 raise ValueError("the file holds o%d, not o%d" % (fq, q))
             if len(rows) < 2:
@@ -1252,6 +1377,7 @@ class G7xEditorPanel:
             self._refresh_profiles()
             return
         self.q, self.name = q, name
+        self.check = dict(self.check, **settings)
         self._fill_header()
         self.opened = (q, text)
         self._edit_rows(rows, 0)
@@ -1271,7 +1397,7 @@ class G7xEditorPanel:
             return
         self.q = q
         try:
-            text = "\n".join(sub_lines(q, self.name, self.rows)) + "\n"
+            text = "\n".join(sub_lines(q, self.name, self.rows, self.check)) + "\n"
         except ValueError as e:
             self.status.set_text("Not saved: %s" % e)
             return
@@ -1341,7 +1467,7 @@ class G7xEditorPanel:
         self.preview_error = None
         try:
             pts = resolve(self.rows)
-            lines = sub_lines(self.q, self.name, self.rows)
+            lines = sub_lines(self.q, self.name, self.rows, self.check)
         except ValueError as e:
             self.gcode.set_text("")
             self.status.set_text(str(e))
@@ -1382,7 +1508,7 @@ class G7xEditorPanel:
             return False
         try:
             pts = resolve(self.rows)
-            sub = sub_lines(self.q, self.name, self.rows)
+            sub = sub_lines(self.q, self.name, self.rows, self.check)
             cut = self._cut()
         except ValueError:
             return False
