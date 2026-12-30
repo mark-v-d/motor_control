@@ -58,6 +58,9 @@ gcode = g7x_cycle.gcode
 STORE = os.path.join(os.getcwd(), "g7x_editor.json")
 PROFILE_DIR_NAME = "g7x_profiles"
 RUN_DIR = os.path.join(tempfile.gettempdir(), "g7x_editor")
+# the programs LOAD writes, two names used in turn: gmoccapy only reloads
+# its preview when the loaded file name changes
+LOAD_FILES = [os.path.join(RUN_DIR, "g7x_profile_%s.ngc" % n) for n in "ab"]
 
 # move of a row: 0 the start point, 1 line, 2 / 3 arc
 START, LINE, CW, CCW = 0, 1, 2, 3
@@ -70,16 +73,187 @@ def _n(v):
     return ("%.4f" % float(v)).rstrip("0").rstrip(".")
 
 
+# ----------------------------------------------------------------------
+# NGC expressions in the boxes: [5*SIN[60]], SQRT[2], 10/3 ...
+# Evaluated as LinuxCNC's interpreter does (interp_read.cc, interp_execute.cc):
+# angles in degrees, ATAN[y]/[x], binary operators left to right with the
+# precedence ** > * / MOD > + - > EQ NE LT LE GE GT > AND OR XOR, a sign
+# in front of a value.  Parameters (#) are not allowed: the editor
+# must know the value.
+
+_NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
+_OPS = [("**", 6), ("*", 5), ("/", 5), ("MOD", 5), ("+", 4), ("-", 4),
+        ("EQ", 3), ("NE", 3), ("LT", 3), ("LE", 3), ("GE", 3), ("GT", 3),
+        ("AND", 2), ("OR", 2), ("XOR", 2)]
+
+
+def _round(a):
+    return float(int(a + (-0.5 if a < 0 else 0.5)))
+
+
+_FUNCS = {
+    "SIN": lambda a: math.sin(math.radians(a)),
+    "COS": lambda a: math.cos(math.radians(a)),
+    "TAN": lambda a: math.tan(math.radians(a)),
+    "ASIN": lambda a: math.degrees(math.asin(a)),
+    "ACOS": lambda a: math.degrees(math.acos(a)),
+    "ABS": abs, "EXP": math.exp, "LN": math.log, "SQRT": math.sqrt,
+    "ROUND": _round, "FIX": lambda a: float(math.floor(a)),
+    "FUP": lambda a: float(math.ceil(a)),
+}
+
+
+def _binop(op, a, b):
+    if op == "**":
+        return a ** b
+    if op == "*":
+        return a * b
+    if op == "/":
+        return a / b
+    if op == "MOD":
+        r = math.fmod(a, b)
+        return r + abs(b) if r < 0 else r
+    if op == "+":
+        return a + b
+    if op == "-":
+        return a - b
+    if op in ("AND", "OR", "XOR"):
+        x, y = a != 0, b != 0
+        return float(x and y if op == "AND" else x or y if op == "OR" else x != y)
+    return float({"EQ": a == b, "NE": a != b, "LT": a < b, "LE": a <= b,
+                  "GE": a >= b, "GT": a > b}[op])
+
+
+class _Expr:
+    def __init__(self, text):
+        self.t = re.sub(r"\s+", "", text.upper())
+        self.i = 0
+
+    def error(self, msg):
+        raise ValueError(msg)
+
+    def peek(self, s):
+        return self.t.startswith(s, self.i)
+
+    def expect(self, s):
+        if not self.peek(s):
+            self.error("'%s' expected at '%s'" % (s, self.t[self.i:] or "the end"))
+        self.i += len(s)
+
+    def value(self):
+        """number, [expression], FUNC[expression] or ATAN[y]/[x]"""
+        if self.peek("["):
+            self.i += 1
+            v = self.expression()
+            self.expect("]")
+            return v
+        if self.peek("#"):
+            self.error("parameters (#) cannot be used here")
+        if self.t[self.i:self.i + 1] in ("-", "+") and not _NUM_RE.match(self.t, self.i):
+            # a sign in front of [..] or a function
+            sign = -1.0 if self.t[self.i] == "-" else 1.0
+            self.i += 1
+            return sign * self.value()
+        m = re.match(r"[A-Z]+", self.t[self.i:])
+        if m:
+            name = m.group(0)
+            if name == "ATAN":
+                self.i += 4
+                y = self.value_bracket()
+                self.expect("/")
+                return math.degrees(math.atan2(y, self.value_bracket()))
+            if name not in _FUNCS:
+                self.error("unknown function %s" % name)
+            self.i += len(name)
+            try:
+                return _FUNCS[name](self.value_bracket())
+            except (ValueError, OverflowError):
+                self.error("%s of that value is not defined" % name)
+        m = _NUM_RE.match(self.t, self.i)
+        if not m:
+            self.error("a number expected at '%s'" % (self.t[self.i:] or "the end"))
+        self.i = m.end()
+        return float(m.group(0))
+
+    def value_bracket(self):
+        if not self.peek("["):
+            self.error("'[' expected after a function")
+        return self.value()
+
+    def op(self):
+        for name, prec in _OPS:
+            if self.peek(name):
+                return name, prec
+        return None, 0
+
+    def expression(self):
+        # the interpreter's stack algorithm: operators of higher precedence
+        # are applied first, equal ones from left to right
+        values, ops = [self.value()], []
+        while True:
+            name, prec = self.op()
+            if not name:
+                break
+            self.i += len(name)
+            while ops and ops[-1][1] >= prec:
+                o, _p = ops.pop()
+                b, a = values.pop(), values.pop()
+                values.append(self._apply(o, a, b))
+            ops.append((name, prec))
+            values.append(self.value())
+        while ops:
+            o, _p = ops.pop()
+            b, a = values.pop(), values.pop()
+            values.append(self._apply(o, a, b))
+        return values[0]
+
+    def _apply(self, o, a, b):
+        try:
+            return _binop(o, a, b)
+        except ZeroDivisionError:
+            self.error("division by zero")
+        except (OverflowError, ValueError):
+            self.error("%s cannot be worked out" % o)
+
+
+def ngc_value(text):
+    """(value, the text for the g-code) of a box: a number, or an NGC
+    expression.  The expression is written as typed; one that is not a
+    single value (5*SIN[60]) is put in brackets.  Raises ValueError."""
+    t = text.strip().replace(",", ".") if _NUM_RE.fullmatch(text.strip().replace(",", ".")) \
+        else text.strip()
+    if _NUM_RE.fullmatch(t):
+        return float(t), _n(t)
+    for code in (t, "[%s]" % t):
+        e = _Expr(code)
+        try:
+            v = e.value()
+        except ValueError as err:
+            first = err
+            continue
+        if e.i == len(e.t):
+            if math.isnan(v) or math.isinf(v):
+                raise ValueError("not a finite number")
+            return v, code
+        first = ValueError("'%s' is not understood" % e.t[e.i:])
+    raise first
+
+
 def _num(text, what, row, allow_empty=False):
-    t = (text or "").strip().replace(",", ".")
+    t = (text or "").strip()
     if not t:
         if allow_empty:
             return None
         raise ValueError("Row %d: %s is empty" % (row, what))
     try:
-        return float(t)
-    except ValueError:
-        raise ValueError("Row %d: %s '%s' is not a number" % (row, what, t))
+        return ngc_value(t)[0]
+    except ValueError as e:
+        raise ValueError("Row %d: %s '%s': %s" % (row, what, t, e))
+
+
+def _code(text):
+    """The g-code text of a box that resolve() has accepted."""
+    return ngc_value(text)[1]
 
 
 def new_row(g=LINE, x="", z="", r="", corner=NONE, c="", xm=0, zm=0):
@@ -156,7 +330,8 @@ def sub_lines(q, name, rows, explicit=None):
     if name.strip():
         lines.append("(%s)" % name.strip().replace("(", "[").replace(")", "]"))
     lines.append("(G7x profile, written by G7x_editor.  X is a diameter: G7)")
-    lines.append("(G7x start X%s Z%s: the X and Z of the cycle)" % (_n(pts[0]["x"]), _n(pts[0]["z"])))
+    lines.append("(G7x start X%s Z%s: the X and Z of the cycle)"
+                 % (_code(rows[0]["x"]), _code(rows[0]["z"])))
     lines.append("o%d sub" % q)
     for row, p in zip(rows[1:], pts[1:]):
         if p["skip"]:
@@ -168,14 +343,58 @@ def sub_lines(q, name, rows, explicit=None):
             elif row[axis].strip():
                 # U and W, increments in the profile, as G7x reads them
                 letter = inc if row.get(axis + "m", 0) == 1 else axis.upper()
-                words.append("%s%s" % (letter, _n(float(row[axis].replace(",", ".")))))
+                words.append("%s%s" % (letter, _code(row[axis])))
         if p["r"] is not None:
-            words.append("R%s" % _n(p["r"]))
+            words.append("R%s" % (_n(p["r"]) if explicit else _code(row["r"])))
         if p["corner"] != NONE:
-            words.append("%s%s" % (CORNER_WORD[p["corner"]], _n(p["c"])))
+            words.append("%s%s" % (CORNER_WORD[p["corner"]],
+                                   _n(p["c"]) if explicit else _code(row["c"])))
         lines.append(" ".join(words))
     lines.append("o%d endsub" % q)
     return lines
+
+
+def _words(code):
+    """[(letter, value text)] of a line; a value is a number or an NGC
+    expression ([..], FUNC[..], ATAN[..]/[..])."""
+    out, i, t = [], 0, code.strip()
+    while i < len(t):
+        if t[i].isspace():
+            i += 1
+            continue
+        letter = t[i].upper()
+        if not letter.isalpha():
+            raise ValueError("cannot read '%s'" % t[i:])
+        i += 1
+        while i < len(t) and t[i].isspace():
+            i += 1
+        start = i
+        if t[i:i + 1] in ("-", "+") and not _NUM_RE.match(t, i):
+            i += 1                                  # a sign in front of [..] or a function
+        j = i
+        m = re.match(r"[A-Za-z]+", t[i:])
+        if m and t[i + len(m.group(0)):].lstrip().startswith("["):
+            j = i + len(m.group(0))                 # a function
+        if j < len(t) and t[j:].lstrip().startswith("["):
+            depth = 0
+            while j < len(t):
+                depth += {"[": 1, "]": -1}.get(t[j], 0)
+                j += 1
+                if depth == 0:
+                    if m and m.group(0).upper() == "ATAN" and t[j:].lstrip().startswith("/"):
+                        j = t.index("/", j) + 1
+                        while t[j].isspace():
+                            j += 1
+                        continue
+                    break
+        else:
+            mm = _NUM_RE.match(t, i)
+            if not mm:
+                raise ValueError("no value after %s" % letter)
+            j = mm.end()
+        out.append((letter, t[start:j].strip()))
+        i = j
+    return out
 
 
 def parse_sub(text):
@@ -187,9 +406,10 @@ def parse_sub(text):
         line = raw.strip()
         m = re.fullmatch(r"\((.*)\)", line)
         if m and q is None:
-            mm = re.match(r"G7x start X([-+.\d]+) Z([-+.\d]+)", m.group(1))
+            mm = re.match(r"G7x start (.*?): ", m.group(1))
             if mm:
-                rows[0] = new_row(START, mm.group(1), mm.group(2))
+                w = dict(_words(mm.group(1)))
+                rows[0] = new_row(START, w.get("X", ""), w.get("Z", ""))
             elif not name and not m.group(1).startswith("G7x"):
                 name = m.group(1).strip()
             continue
@@ -204,7 +424,7 @@ def parse_sub(text):
             continue
         if q is None:
             continue
-        words = re.findall(r"([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))", code)
+        words = _words(code)
         if not words:
             continue
         w = {}
@@ -259,6 +479,90 @@ def reverse_rows(rows):
     return out
 
 
+WCS = ["54", "55", "56", "57", "58", "59", "59.1", "59.2", "59.3"]
+
+
+def comp_side(pts):
+    """G41 or G42 for the G70 finish pass: the tool is on the side of the
+    profile where the start point is (turning towards the chuck G42,
+    boring G41, as in G7x_cycle)."""
+    p = [q for q in pts if not q["skip"]]
+    st, first, last = p[0], p[1], p[-1]
+    dz, dx = last["z"] - first["z"], last["x"] - first["x"]
+    sz, sx = st["z"] - first["z"], st["x"] - first["x"]
+    return "G42" if dz * sx - dx * sz < 0 else "G41"
+
+
+def check_cut(cut):
+    """The cycle settings as numbers; raises ValueError."""
+    out = dict(cycle=cut["cycle"], comp=cut["comp"])
+    for key, what in (("d", "D"), ("i", "I"), ("f", "F"), ("ff", "F finish"),
+                      ("s", "S"), ("css", "CSS")):
+        try:
+            out[key] = ngc_value(str(cut[key]))[0]
+        except ValueError as err:
+            raise ValueError("%s '%s': %s" % (what, str(cut[key]).strip(), err))
+    # E: the allowance on the walls the passes run into; empty = not given
+    # (D there too).  Negative cuts past the walls, as G7x allows.
+    e = str(cut.get("e", "")).strip()
+    try:
+        out["e"] = ngc_value(e)[0] if e else None
+    except ValueError as err:
+        raise ValueError("E '%s': %s" % (e, err))
+    if out["i"] <= 0 or out["d"] < 0:
+        raise ValueError("I must be larger than 0, D not negative")
+    if out["f"] <= 0 or out["ff"] <= 0:
+        raise ValueError("The feeds must be larger than 0")
+    if out["s"] <= 0 or out["css"] < 0:
+        raise ValueError("S (the maximum rpm with CSS) must be larger than 0, CSS not negative")
+    return out
+
+
+def program_lines(q, name, pts, cut, wcs="54", part="all", sub=None):
+    """The program that runs profile Q: G71 or G72 roughing and the G70
+    finish pass, from the start point (row 1).  cut: check_cut's values.
+    part "rough" or "finish" leaves the other cycle out (for the check);
+    sub, if given, are the lines of the subroutine to put in the program
+    (unsaved edits), else it is called from <Q>.ngc."""
+    xs, zs = _n(pts[0]["x"]), _n(pts[0]["z"])
+    moves = [p for p in pts[1:] if not p["skip"]]
+    cycle = cut["cycle"]
+    lines = ["(G7x_editor: profile %d%s, written by g7x_editor.py)"
+             % (q, "  " + name.strip().replace("(", "[").replace(")", "]") if name.strip() else "")]
+    lines += sub or []
+    lines.append("G%s G18 G21 G90 G40 G7 G95" % wcs)
+    if cut["css"] > 0:
+        lines.append("G96 D%s S%s M3" % (_n(cut["s"]), _n(cut["css"])))
+    else:
+        lines.append("G97 S%s M3" % _n(cut["s"]))
+    # to the start point: turning (start above the profile) X first, so the
+    # tool comes down onto the start from outside; boring Z first, so it
+    # goes into the hole at the start X
+    turning = pts[0]["x"] >= max(p["x"] for p in moves)
+    approach = ["G0 X%s" % xs, "G0 Z%s" % zs]
+    lines += approach if turning else approach[::-1]
+    # back to it after a cycle: G71 ends at the far end of the profile,
+    # X first; G72 ends on the face, Z first
+    retract = ["G0 X%s" % xs, "G0 Z%s" % zs]
+    if cycle == 72:
+        retract = retract[::-1]
+    if part in ("all", "rough"):
+        lines += ["F%s" % _n(cut["f"]),
+                  "G%d Q%d X%s Z%s D%s I%s R0.5%s" % (
+                      cycle, q, xs, zs, _n(cut["d"]), _n(cut["i"]),
+                      "" if cut["e"] is None else " E%s" % _n(cut["e"]))]
+        lines += retract
+    if part in ("all", "finish"):
+        comp = comp_side(pts) if cut["comp"] == 0 else None
+        lines.append("F%s" % _n(cut["ff"]))
+        lines.append("%sG70 Q%d X%s Z%s" % (comp + " " if comp else "", q, xs, zs))
+        if comp:
+            lines.append("G40")
+        lines += retract
+    lines += ["M5", "G97 G94", "M2"]
+    return lines
+
+
 CSS = b"""
 #g7x_editor { background-color: #202020; }
 #g7x_editor label { color: #e0e0e0; font-size: 13pt; }
@@ -288,6 +592,7 @@ class G7xEditorPanel:
 
     def __init__(self, halcomp, builder, useropts):
         self.stat = linuxcnc.stat()
+        self.cmd = linuxcnc.command()
         self.pos = (0.0, 0.0)          # current X Ø, Z in work coordinates
         self.loading = False           # filling in widgets, not the user
         self.armed = None              # (button, action, time) of a press to confirm
@@ -323,8 +628,15 @@ class G7xEditorPanel:
         # The row buttons are in gmoccapy's bottom button bar
         # (gmoccapy_user.py), so the hardware buttons below the screen work
         # for them: it pulses these pins.
+        # LOAD writes the program that runs the profile and loads it in
+        # AUTO mode; the bar greys LOAD out while ready is false.
+        self.ready = None
+        self.switching = False         # going through MANUAL on the way to AUTO
+        self.load_delay = max(0.5, 3 * g7x_cycle.G7xCyclePanel._display_cycle_time())
         if halcomp is not None:
-            for name, handler in (("add", self._on_add), ("insert", self._on_insert),
+            self.ready = halcomp.newpin("ready", hal.Type.BOOL, hal.Dir.OUT)
+            for name, handler in (("load", self._on_load),
+                                  ("add", self._on_add), ("insert", self._on_insert),
                                   ("remove", self._on_remove), ("up", self._on_up),
                                   ("down", self._on_down), ("reverse", self._on_reverse)):
                 pin = halcomp.newpin(name, hal.Type.BOOL, hal.Dir.IN)
@@ -334,10 +646,10 @@ class G7xEditorPanel:
         root.set_name("g7x_editor")
         self._build(root)
         self._refresh_profiles()
+        self._read_opened()
         self._fill_header()
         self._fill_list()
         self._select_row(0)
-        self._read_opened()
         root.show_all()
         if dir_note:
             self.status.set_text(dir_note)
@@ -383,7 +695,8 @@ class G7xEditorPanel:
 
     def _load_state(self):
         state = dict(q=self._free_q(), name="", rows=self._default_rows(),
-                     check=dict(cycle=71, d="0.2", i="1"))
+                     check=dict(cycle=71, d="0.2", i="1", e="", f="0.2", ff="0.08",
+                                s="800", css="0", comp=0))
         try:
             with open(STORE) as f:
                 saved = json.load(f)
@@ -508,6 +821,9 @@ class G7xEditorPanel:
             cell = Gtk.CellRendererText()
             if col in (COL_N, COL_X, COL_Z, COL_R):
                 cell.set_property("xalign", 1.0)
+            if col != COL_N:
+                # a long expression is cut off, it does not widen the panel
+                cell.set_property("ellipsize", Pango.EllipsizeMode.END)
             c = Gtk.TreeViewColumn(title, cell, text=col)
             c.set_min_width(40 if col == COL_N else 90)
             self.view.append_column(c)
@@ -568,17 +884,41 @@ class G7xEditorPanel:
         right.pack_start(self.sketch, True, True, 0)
 
         chk = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        chk.pack_start(self._label("Check with"), False, False, 0)
+        chk.pack_start(self._label("Cycle"), False, False, 0)
         self.c_cycle = Gtk.ComboBoxText()
         self.c_cycle.append_text("G71 (passes along Z)")
         self.c_cycle.append_text("G72 (passes along X)")
         self.c_cycle.connect("changed", self._on_check)
         chk.pack_start(self.c_cycle, False, False, 0)
-        self.e_d, self.e_i = (self._entry(5, self._on_check) for _i in range(2))
-        for prompt, w in (("D", self.e_d), ("I", self.e_i)):
+        self.e_d, self.e_i, self.e_e = (self._entry(5, self._on_check) for _i in range(3))
+        for prompt, w, tip in (
+                ("D", self.e_d, "Allowance across the passes"),
+                ("I", self.e_i, "Depth of cut"),
+                ("E", self.e_e, "Allowance on the walls the passes run into; "
+                                "empty = D there too, negative cuts past them")):
             chk.pack_start(self._label(prompt), False, False, 0)
+            w.set_tooltip_text(tip)
             chk.pack_start(w, False, False, 0)
         right.pack_start(chk, False, False, 0)
+        # the rest of the program LOAD writes
+        cut = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.e_f, self.e_ff, self.e_s, self.e_css = (self._entry(4, self._on_check)
+                                                     for _i in range(4))
+        for prompt, w, tip in (("F", self.e_f, "Rough feed, mm/rev"),
+                               ("F fin", self.e_ff, "Finish feed, mm/rev"),
+                               ("S", self.e_s, "RPM; the maximum RPM with CSS"),
+                               ("CSS", self.e_css, "Constant surface speed, m/min; 0 = off")):
+            cut.pack_start(self._label(prompt), False, False, 0)
+            w.set_tooltip_text(tip)
+            cut.pack_start(w, False, False, 0)
+        self.c_comp = Gtk.ComboBoxText()
+        self.c_comp.append_text("Comp G41/G42")
+        self.c_comp.append_text("Comp off")
+        self.c_comp.set_tooltip_text("Nose radius compensation of the G70 finish pass, "
+                                     "with the R and Q of the loaded tool")
+        self.c_comp.connect("changed", self._on_check)
+        cut.pack_start(self.c_comp, False, False, 0)
+        right.pack_start(cut, False, False, 0)
 
         # four lines: the file and its state, and the calls; the whole file
         # is in the tooltip, so the sketch gets the room
@@ -601,6 +941,12 @@ class G7xEditorPanel:
         self.c_cycle.set_active(0 if self.check["cycle"] == 71 else 1)
         self.e_d.set_text(self.check["d"])
         self.e_i.set_text(self.check["i"])
+        self.e_e.set_text(self.check.get("e", ""))
+        self.e_f.set_text(self.check["f"])
+        self.e_ff.set_text(self.check["ff"])
+        self.e_s.set_text(self.check["s"])
+        self.e_css.set_text(self.check["css"])
+        self.c_comp.set_active(self.check["comp"])
         self.loading = False
 
     def _refresh_profiles(self):
@@ -741,7 +1087,10 @@ class G7xEditorPanel:
         if self.loading:
             return
         self.check = dict(cycle=71 if self.c_cycle.get_active() == 0 else 72,
-                          d=self.e_d.get_text(), i=self.e_i.get_text())
+                          d=self.e_d.get_text(), i=self.e_i.get_text(),
+                          e=self.e_e.get_text(), f=self.e_f.get_text(), ff=self.e_ff.get_text(),
+                          s=self.e_s.get_text(), css=self.e_css.get_text(),
+                          comp=max(self.c_comp.get_active(), 0))
         self._changed()
 
     def _on_teach(self, button, entry, axis):
@@ -976,17 +1325,14 @@ class G7xEditorPanel:
 
     # ------------------------------------------------------------------
     # the subroutine, the call and the check by the interpreter
-    def _check_values(self):
-        vals = []
-        for key, what in (("d", "D"), ("i", "I")):
-            try:
-                vals.append(float(self.check[key].strip().replace(",", ".")))
-            except ValueError:
-                raise ValueError("Check: %s '%s' is not a number" % (what, self.check[key].strip()))
-        d, i = vals
-        if i <= 0 or d < 0:
-            raise ValueError("Check: I must be larger than 0, D not negative")
-        return self.check["cycle"], d, i
+    def _cut(self):
+        return check_cut(self.check)
+
+    def _wcs(self):
+        try:
+            return WCS[self.stat.g5x_index - 1]
+        except (AttributeError, IndexError, TypeError):
+            return "54"
 
     preview_error = None
 
@@ -1005,10 +1351,8 @@ class G7xEditorPanel:
             return
         calls = []
         try:
-            cycle, d, i = self._check_values()
-            xs, zs = pts[0]["x"], pts[0]["z"]
-            calls = ["G%d Q%d X%s Z%s D%s I%s R0.5" % (cycle, self.q, _n(xs), _n(zs), _n(d), _n(i)),
-                     "G70 Q%d X%s Z%s" % (self.q, _n(xs), _n(zs))]
+            prog = program_lines(self.q, self.name, pts, self._cut())
+            calls = [l for l in prog if re.search(r"G7[012] Q", l)]
         except ValueError as e:
             self.status.set_text(str(e))
         where = self._path(self.q) or "%d.ngc" % self.q
@@ -1018,7 +1362,7 @@ class G7xEditorPanel:
         elif self.opened is None and not (path and os.path.exists(path)):
             state = "not saved"
         elif self.opened is None or self.opened[0] != self.q:
-            state = "not saved; SAVE overwrites the file %d.ngc there" % self.q
+            state = "not saved; SAVE overwrites %d.ngc" % self.q
         else:
             state = "changed, not saved"
         self.gcode.set_text("(%s: %s)\n(call it with, e.g.:)\n%s"
@@ -1039,15 +1383,18 @@ class G7xEditorPanel:
         try:
             pts = resolve(self.rows)
             sub = sub_lines(self.q, self.name, self.rows)
-            cycle, d, i = self._check_values()
+            cut = self._cut()
         except ValueError:
             return False
-        xs, zs = pts[0]["x"], pts[0]["z"]
-        head = ["G18 G21 G90 G40 G7 F100"] + sub + ["G0 X%s Z%s" % (_n(xs), _n(zs))]
-        self.contour, err1 = self._parse(head + ["G70 Q%d X%s Z%s" % (self.q, _n(xs), _n(zs))])
-        self.rough, err2 = self._parse(head + ["G%d Q%d X%s Z%s D%s I%s R0.5"
-                                               % (cycle, self.q, _n(xs), _n(zs), _n(d), _n(i))])
-        err = err1 or (err2 and "G%d: %s" % (cycle, err2))
+        # the program LOAD writes, with the subroutine as it is in the
+        # editor, each cycle on its own: the finish pass with the nose
+        # radius compensation of the loaded tool
+        def run(part):
+            return self._parse(program_lines(self.q, self.name, pts, cut, self._wcs(),
+                                             part=part, sub=sub)[:-1])
+        self.contour, err1 = run("finish")
+        self.rough, err2 = run("rough")
+        err = (err1 and "G70: %s" % err1) or (err2 and "G%d: %s" % (cut["cycle"], err2))
         if err:
             self.preview_error = err
             if not self.armed:
@@ -1090,7 +1437,75 @@ class G7xEditorPanel:
         if self.armed and time.monotonic() - self.armed[2] > 5:
             self._disarm()
             self.status.set_text("")
+        if self.ready is not None:
+            self.ready.set(not self.switching and self._ready() is None)
         return True
+
+    def _ready(self):
+        s = self.stat
+        if s.task_state != linuxcnc.STATE_ON:
+            return "Machine is not on"
+        if not all(s.homed[j] for j in range(s.joints)):
+            return "Machine is not homed"
+        if s.interp_state != linuxcnc.INTERP_IDLE:
+            return "A program is running"
+        return None
+
+    # LOAD: write the program, load it in AUTO mode; cycle start runs it
+    def _on_load(self, b):
+        try:
+            self.stat.poll()
+        except linuxcnc.error:
+            pass
+        err = self._ready()
+        if err:
+            self.status.set_text("Not loaded: %s" % err)
+            return
+        if self._modified():
+            self.status.set_text("Not loaded: SAVE the profile first, the program "
+                                 "calls %d.ngc" % self.q)
+            return
+        try:
+            pts = resolve(self.rows)
+            lines = program_lines(self.q, self.name, pts, self._cut(), self._wcs())
+        except ValueError as e:
+            self.status.set_text("Not loaded: %s" % e)
+            return
+        if self._job:
+            GLib.source_remove(self._job)
+            self._run_check()
+        if self.preview_error and not self._confirmed(None, ("load", self.q)):
+            self._arm(None, ("load", self.q), "The check gave an error (%s): press LOAD "
+                      "again to load it anyway" % self.preview_error)
+            return
+        self._disarm()
+        # the name that is not loaded now, so gmoccapy reloads its preview
+        path = LOAD_FILES[1] if self.stat.file == LOAD_FILES[0] else LOAD_FILES[0]
+        try:
+            os.makedirs(RUN_DIR, exist_ok=True)
+            with open(path, "w") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as e:
+            self.status.set_text("Cannot write %s: %s" % (path, e))
+            return
+        if self.stat.task_mode == linuxcnc.MODE_AUTO:
+            # gmoccapy shows its AUTO page only when the mode changes to
+            # AUTO: go through MANUAL, and give it time to see that
+            self.cmd.mode(linuxcnc.MODE_MANUAL)
+            self.cmd.wait_complete()
+            self.switching = True
+            self.status.set_text("Switching to AUTO")
+            GLib.timeout_add(int(self.load_delay * 1000), self._open_program, path)
+        else:
+            self._open_program(path)
+
+    def _open_program(self, path):
+        self.switching = False
+        self.cmd.mode(linuxcnc.MODE_AUTO)
+        self.cmd.wait_complete()
+        self.cmd.program_open(path)
+        self.status.set_text("Profile %d loaded: cycle start runs it" % self.q)
+        return False
 
     # ------------------------------------------------------------------
     # sketch: Z to the right, X (radius) up for a back tool lathe, down for

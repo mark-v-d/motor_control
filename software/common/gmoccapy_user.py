@@ -35,8 +35,10 @@ self.widgets.hal_status.connect("mode-manual", _g7x_keep_user_tab)
 #  - G7x_cycle: LOAD / GO / STOP pulse g7x_cycle.load / go / stop; LOAD and
 #    GO follow g7x_cycle.ready.  The slots match the AUTO bar: LOAD 0,
 #    GO 2 (run), STOP 3.
-#  - G7x_editor: the row buttons, pins g7x_editor.add / insert / remove /
-#    up / down / reverse.
+#  - G7x_editor: LOAD (slot 0, as in G7x_cycle) and from slot 2 the row
+#    buttons, pins
+#    g7x_editor.load / add / insert / remove / up / down / reverse; LOAD
+#    follows g7x_editor.ready.
 from gi.repository import Gtk as _g7x_Gtk, GLib as _g7x_GLib
 
 
@@ -77,9 +79,10 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
 
     cycle = bar("G7x_cycle", "g7x_cycle",
                 [("LOAD", "load"), None, ("GO", "go"), ("STOP", "stop")])
-    bar("G7x_editor", "g7x_editor",
-        [("ADD", "add"), ("INSERT", "insert"), ("REMOVE", "remove"),
-         ("▲ UP", "up"), ("▼ DOWN", "down"), ("REVERSE", "reverse")])
+    editor = bar("G7x_editor", "g7x_editor",
+                 [("LOAD", "load"), None, ("ADD", "add"), ("INSERT", "insert"),
+                  ("REMOVE", "remove"), ("▲ UP", "up"), ("▼ DOWN", "down"),
+                  ("REVERSE", "reverse")])
 
     def tab_in_view():
         """The label of the user tab in view, or None."""
@@ -112,13 +115,17 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
             nb.set_current_page(prev[0] if prev[0] is not None else mode_page())
             prev[0] = None
 
-    def poll():
+    def ready(pin):
         try:
-            ready = bool(hal.get_value("g7x_cycle.ready"))
+            return bool(hal.get_value(pin))
         except Exception:
-            ready = False
-        cycle["load"].set_sensitive(ready)
-        cycle["go"].set_sensitive(ready)
+            return False
+
+    def poll():
+        r = ready("g7x_cycle.ready")
+        cycle["load"].set_sensitive(r)
+        cycle["go"].set_sensitive(r)
+        editor["load"].set_sensitive(ready("g7x_editor.ready"))
         return True
 
     gui.widgets.tbtn_user_tabs.connect("toggled", sync)
