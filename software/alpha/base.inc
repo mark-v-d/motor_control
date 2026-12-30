@@ -9,7 +9,8 @@
 [RS274NGC]
 	PARAMETER_FILE = lathe.var
 	RS274NGC_STARTUP_CODE = G18 G21 G40 G49 G54 G80 G90 G94 G7 M9 M5 G64 P0.001
-	SUBROUTINE_PATH=/home/mark/nc_files/macros:../common/macros:../common/g7x_cycles
+	# g7x_profiles: the G70/G71/G72 profiles of the G7x_editor tab (<Q>.ngc)
+	SUBROUTINE_PATH=/home/mark/nc_files/macros:../common/macros:../common/g7x_cycles:~/nc_files/g7x_profiles
 	# M6 and M61 apply the tool offset (G43) themselves
 	REMAP=M6  modalgroup=6 prolog=change_prolog ngc=change_g43 epilog=change_epilog
 	REMAP=M61  modalgroup=6 prolog=settool_prolog ngc=settool_g43 epilog=settool_epilog

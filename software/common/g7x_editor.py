@@ -1,0 +1,1191 @@
+#!/usr/bin/env python3
+"""
+G7x_editor: write the profile subroutine of the G70 / G71 / G72 cycles.
+
+G71 and G72 rough a profile, G70 finishes it; the profile is a numbered
+subroutine, given with Q (G71 Q100 ... calls o100).  The interpreter finds
+a numbered subroutine that is not in the program itself in the file
+<number>.ngc on [RS274NGC]SUBROUTINE_PATH.  This panel edits such a file:
+one row per point of the profile, saved as <Q>.ngc in the directory
+g7x_profiles of SUBROUTINE_PATH (~/nc_files/g7x_profiles).  Any program,
+and MDI, can then use the profile:
+
+    G71 Q100 X42 Z2 D0.2 I1 R0.5
+    G70 Q100 X42 Z2
+
+The first row is the start point: the X and Z given to the G7x cycle.  It
+is not in the subroutine; it is kept in a comment of the file, for the
+calls shown and for the check.  Every next row is a move of the
+subroutine, a line or arc to the next point, the first one from the start
+point, optionally with a chamfer (C) or fillet (A) at its end point.  X is a
+diameter (G7).  An empty X or Z keeps that of the row before.  The profile
+starts at the end where the passes start and runs in the direction of the
+cut.  The sketch shows the profile and the roughing
+passes as the interpreter runs them with the check settings, so an
+error in the profile (not monotonic, a fillet that does not fit) shows up
+before it is saved.
+
+Load it in the INI file:
+    EMBED_TAB_NAME = G7x_editor
+    EMBED_TAB_LOCATION = ntb_user_tabs
+    EMBED_TAB_COMMAND = gladevcp -x {XID} -u ../common/g7x_editor.py ../common/g7x_editor.glade
+and add ~/nc_files/g7x_profiles to [RS274NGC]SUBROUTINE_PATH.
+"""
+
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import time
+
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk, GLib
+
+import hal
+import hal_glib
+import linuxcnc
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import g7x_cycle        # noqa: E402  the interpreter preview and the arc helper
+
+gcode = g7x_cycle.gcode
+
+STORE = os.path.join(os.getcwd(), "g7x_editor.json")
+PROFILE_DIR_NAME = "g7x_profiles"
+RUN_DIR = os.path.join(tempfile.gettempdir(), "g7x_editor")
+
+# move of a row: 0 the start point, 1 line, 2 / 3 arc
+START, LINE, CW, CCW = 0, 1, 2, 3
+# corner at the end point of a row
+NONE, CHAMFER, FILLET = 0, 1, 2
+CORNER_WORD = {CHAMFER: "C", FILLET: "A"}
+
+
+def _n(v):
+    return ("%.4f" % float(v)).rstrip("0").rstrip(".")
+
+
+def _num(text, what, row, allow_empty=False):
+    t = (text or "").strip().replace(",", ".")
+    if not t:
+        if allow_empty:
+            return None
+        raise ValueError("Row %d: %s is empty" % (row, what))
+    try:
+        return float(t)
+    except ValueError:
+        raise ValueError("Row %d: %s '%s' is not a number" % (row, what, t))
+
+
+def new_row(g=LINE, x="", z="", r="", corner=NONE, c=""):
+    return dict(g=g, x=x, z=z, r=r, corner=corner, c=c)
+
+
+def blank(row):
+    """A move without X and Z: not filled in yet, left out of the profile."""
+    return row["g"] != START and not row["x"].strip() and not row["z"].strip()
+
+
+def resolve(rows):
+    """Check the rows and fill in the empty X and Z.  Returns a list of
+    dicts, one per row: g, x (Ø), z, r (None for lines), corner, c (None
+    without corner), skip (a blank row: left out, at the point before).
+    Raises ValueError on a bad row."""
+    if sum(1 for row in rows[1:] if not blank(row)) < 2:
+        raise ValueError("A profile needs the start point and at least two moves")
+    out = []
+    x = z = None
+    first_move = True
+    for i, row in enumerate(rows, 1):
+        if i > 1 and blank(row):
+            out.append(dict(out[-1], g=LINE, r=None, corner=NONE, c=None, skip=True))
+            continue
+        g = START if i == 1 else row["g"]
+        xn = _num(row["x"], "X", i, allow_empty=i > 1)
+        zn = _num(row["z"], "Z", i, allow_empty=i > 1)
+        if xn is not None:
+            x = xn
+        if zn is not None:
+            z = zn
+        if x < 0:
+            raise ValueError("Row %d: X is below the centre line" % i)
+        if i > 1 and first_move:
+            first_move = False
+            if g in (CW, CCW):
+                raise ValueError("Row %d: the move from the start point must be a line" % i)
+        r = None
+        if g in (CW, CCW):
+            r = _num(row["r"], "R", i)
+            if r <= 0:
+                raise ValueError("Row %d: R must be larger than 0" % i)
+            px, pz = out[-1]["x"], out[-1]["z"]
+            if math.hypot((x - px) / 2, z - pz) > 2 * r + 1e-6:
+                raise ValueError("Row %d: R %s is too small for this arc" % (i, _n(r)))
+        corner, c = (NONE, None) if i == 1 else (row["corner"], None)
+        if corner != NONE:
+            c = _num(row["c"], "the corner size", i)
+            if c <= 0:
+                raise ValueError("Row %d: the corner size must be larger than 0" % i)
+        if out and (x, z) == (out[-1]["x"], out[-1]["z"]):
+            raise ValueError("Row %d does not move" % i)
+        out.append(dict(g=g, x=x, z=z, r=r, corner=corner, c=c, skip=False))
+    last = max(k for k, p in enumerate(out) if not p["skip"])
+    if out[last]["corner"] != NONE:
+        raise ValueError("Row %d: the last move cannot have a corner" % (last + 1))
+    return out
+
+
+def sub_lines(q, name, rows, explicit=None):
+    """The lines of file <q>.ngc.  The start point (row 1) goes in a
+    comment; the subroutine holds the moves.  Each row writes only the axes
+    it gives, as the user wrote them (an empty X or Z keeps the one before:
+    the first move starts at the start point, where the cycle has moved the
+    tool), or all of them with explicit = the resolved rows."""
+    pts = explicit or resolve(rows)
+    lines = []
+    if name.strip():
+        lines.append("(%s)" % name.strip().replace("(", "[").replace(")", "]"))
+    lines.append("(G7x profile, written by G7x_editor.  X is a diameter: G7)")
+    lines.append("(G7x start X%s Z%s: the X and Z of the cycle)" % (_n(pts[0]["x"]), _n(pts[0]["z"])))
+    lines.append("o%d sub" % q)
+    for row, p in zip(rows[1:], pts[1:]):
+        if p["skip"]:
+            continue
+        words = ["G%d" % p["g"]]
+        for axis in ("x", "z"):
+            if explicit or row[axis].strip():
+                words.append("%s%s" % (axis.upper(), _n(p[axis])))
+        if p["r"] is not None:
+            words.append("R%s" % _n(p["r"]))
+        if p["corner"] != NONE:
+            words.append("%s%s" % (CORNER_WORD[p["corner"]], _n(p["c"])))
+        lines.append(" ".join(words))
+    lines.append("o%d endsub" % q)
+    return lines
+
+
+def parse_sub(text):
+    """Read a profile file back: (q, name, rows).  Reads absolute G0-G3
+    moves with X, Z, R, A and C, as this editor writes them; raises
+    ValueError on anything else that moves."""
+    q, name, rows, g = None, "", [new_row(START)], 1
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = re.fullmatch(r"\((.*)\)", line)
+        if m and q is None:
+            mm = re.match(r"G7x start X([-+.\d]+) Z([-+.\d]+)", m.group(1))
+            if mm:
+                rows[0] = new_row(START, mm.group(1), mm.group(2))
+            elif not name and not m.group(1).startswith("G7x"):
+                name = m.group(1).strip()
+            continue
+        code = re.sub(r"\(.*?\)", "", line.split(";")[0]).strip().upper()
+        if not code:
+            continue
+        m = re.fullmatch(r"O\s*(\d+)\s+(END)?SUB", code)
+        if m:
+            if m.group(2):
+                break
+            q = int(m.group(1))
+            continue
+        if q is None:
+            continue
+        words = re.findall(r"([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))", code)
+        if not words:
+            continue
+        w = {}
+        for letter, value in words:
+            if letter == "G":
+                gv = float(value)
+                if gv in (0, 1, 2, 3):
+                    g = int(gv)
+                elif gv in (90, 7, 18, 21):
+                    pass
+                else:
+                    raise ValueError("G%s cannot be edited here" % value)
+            elif letter in "XZRAC":
+                w[letter] = value
+            elif letter in "FST":
+                pass
+            else:
+                raise ValueError("'%s' cannot be edited here: only X, Z, R, A and C" % letter)
+        if not ("X" in w or "Z" in w):
+            continue
+        if g in (2, 3) and "R" not in w:
+            raise ValueError("Arcs with I and K cannot be edited here, only with R")
+        corner, c = NONE, ""
+        if "A" in w:
+            corner, c = FILLET, w["A"]
+        elif "C" in w:
+            corner, c = CHAMFER, w["C"]
+        rows.append(new_row(LINE if g in (0, 1) else g,
+                            w.get("X", ""), w.get("Z", ""),
+                            w.get("R", "") if g in (2, 3) else "", corner, c))
+    if q is None:
+        raise ValueError("No 'oNNN sub' in the file")
+    return q, name, rows
+
+
+def reverse_rows(rows):
+    """The same moves the other way round: arcs swap G2 / G3, corners stay
+    on their points.  The start point stays: it must be moved to the other
+    end by the user."""
+    pts = [p for p in resolve(rows) if not p["skip"]]
+    out = [new_row(START, rows[0]["x"], rows[0]["z"]),
+           new_row(LINE, _n(pts[-1]["x"]), _n(pts[-1]["z"]))]
+    for j in range(len(pts) - 1, 1, -1):
+        seg, end = pts[j], pts[j - 1]
+        g = LINE if seg["g"] == LINE else (CCW if seg["g"] == CW else CW)
+        out.append(new_row(g, _n(end["x"]), _n(end["z"]),
+                           _n(seg["r"]) if seg["r"] is not None else "",
+                           end["corner"], _n(end["c"]) if end["c"] is not None else ""))
+    return out
+
+
+CSS = b"""
+#g7x_editor { background-color: #202020; }
+#g7x_editor label { color: #e0e0e0; font-size: 13pt; }
+#g7x_editor button { background-image: none; background-color: #3a3a3a; border-color: #555555; min-height: 40px; }
+#g7x_editor button label { color: #e0e0e0; font-weight: bold; }
+#g7x_editor button:disabled label { color: #707070; }
+#g7x_editor button.armed { background-color: #8b2e2e; }
+#g7x_editor combobox cellview { color: #e0e0e0; font-size: 13pt; }
+#g7x_editor entry { font-size: 14pt; font-family: monospace; }
+#g7x_editor entry:disabled { color: #606060; }
+#g7x_editor treeview { background-color: #2a2a2a; color: #e0e0e0; font-size: 13pt; font-family: monospace; }
+#g7x_editor treeview:selected { background-color: #2e6b2e; color: white; }
+#g7x_editor treeview header button label { font-size: 11pt; }
+#g7x_editor .title { font-size: 20pt; font-weight: bold; color: #7fdf7f; }
+#g7x_editor .help { font-size: 11pt; color: #b0b0b0; }
+#g7x_editor .status { font-size: 12pt; color: #ffcf40; }
+#g7x_editor .gcode { font-family: monospace; font-size: 10pt; color: #9fc5ff; }
+#g7x_editor .teach { font-size: 11pt; min-height: 0; }
+"""
+
+COL_N, COL_MOVE, COL_X, COL_Z, COL_R, COL_CORNER = range(6)
+
+
+class G7xEditorPanel:
+    def __init__(self, halcomp, builder, useropts):
+        self.stat = linuxcnc.stat()
+        self.pos = (0.0, 0.0)          # current X Ø, Z in work coordinates
+        self.loading = False           # filling in widgets, not the user
+        self.armed = None              # (button, action, time) of a press to confirm
+        self._job = None               # pending update of the preview
+        self.contour = []              # G70 feed moves ((z, r), (z, r)) in mm
+        self.rough = []                # G71/G72 feed moves
+        self.opened = None             # (q, text) of the file in the editor, to see changes
+
+        ini = self._ini()
+        self.back_tool = False
+        self.profile_dir, dir_note = None, None
+        if ini:
+            v = ini.find("DISPLAY", "BACK_TOOL_LATHE") or ""
+            self.back_tool = v.strip().lower() in ("1", "true", "yes", "on")
+            self.profile_dir, dir_note = self._find_profile_dir(ini)
+        cw, ccw = "CW on screen", "CCW on screen"
+        if not self.back_tool:
+            cw, ccw = ccw, cw      # seen from -Y: G2 turns counter-clockwise on screen
+        self.move_names = ["START", "G1 line", "G2 arc (%s)" % cw, "G3 arc (%s)" % ccw]
+
+        state = self._load_state()
+        self.q = state["q"]
+        self.name = state["name"]
+        self.rows = state["rows"]
+        self.check = state["check"]
+        self.sel = 0
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # The row buttons are in gmoccapy's bottom button bar
+        # (gmoccapy_user.py), so the hardware buttons below the screen work
+        # for them: it pulses these pins.
+        if halcomp is not None:
+            for name, handler in (("add", self._on_add), ("insert", self._on_insert),
+                                  ("remove", self._on_remove), ("up", self._on_up),
+                                  ("down", self._on_down), ("reverse", self._on_reverse)):
+                pin = halcomp.newpin(name, hal.Type.BOOL, hal.Dir.IN)
+                hal_glib.GPin(pin).connect("value_changed", self._on_cmd_pin, handler)
+
+        root = builder.get_object("g7x_editor_root")
+        root.set_name("g7x_editor")
+        self._build(root)
+        self._refresh_profiles()
+        self._fill_header()
+        self._fill_list()
+        self._select_row(0)
+        self._read_opened()
+        root.show_all()
+        if dir_note:
+            self.status.set_text(dir_note)
+        GLib.timeout_add(100, self._poll)
+
+    # ------------------------------------------------------------------
+    # configuration
+    @staticmethod
+    def _ini():
+        path = os.environ.get("INI_FILE_NAME")
+        if not path:
+            return None
+        try:
+            return linuxcnc.ini(path)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _find_profile_dir(ini):
+        """The g7x_profiles directory of SUBROUTINE_PATH, made if missing.
+        Returns (path or None, note for the status line or None)."""
+        base = os.path.dirname(os.path.abspath(os.environ["INI_FILE_NAME"]))
+        for entry in (ini.find("RS274NGC", "SUBROUTINE_PATH") or "").split(":"):
+            entry = entry.strip()
+            if os.path.basename(entry.rstrip("/")) != PROFILE_DIR_NAME:
+                continue
+            path = os.path.join(base, os.path.expanduser(entry))
+            if os.path.isdir(path):
+                return path, None
+            try:
+                os.makedirs(path)
+            except OSError as e:
+                return None, "Cannot make %s: %s" % (path, e)
+            return path, ("Made %s: restart LinuxCNC once, so that the "
+                          "interpreter finds the profiles there" % path)
+        return None, ("No %s directory in [RS274NGC]SUBROUTINE_PATH: "
+                      "profiles cannot be saved" % PROFILE_DIR_NAME)
+
+    # ------------------------------------------------------------------
+    # persistence of the work in progress
+    def _default_rows(self):
+        return [new_row(START, "22", "1"), new_row(LINE, "20", ""), new_row(LINE, "", "-20")]
+
+    def _load_state(self):
+        state = dict(q=self._free_q(), name="", rows=self._default_rows(),
+                     check=dict(cycle=71, d="0.2", i="1"))
+        try:
+            with open(STORE) as f:
+                saved = json.load(f)
+            state["q"] = int(saved.get("q", state["q"]))
+            state["name"] = str(saved.get("name", ""))
+            rows = [new_row(**{k: r[k] for k in ("g", "x", "z", "r", "corner", "c") if k in r})
+                    for r in saved.get("rows", [])]
+            if len(rows) >= 1:
+                rows[0]["g"] = START
+                state["rows"] = rows
+            state["check"].update({k: v for k, v in saved.get("check", {}).items()
+                                   if k in state["check"]})
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return state
+
+    def _save_state(self):
+        try:
+            with open(STORE, "w") as f:
+                json.dump(dict(q=self.q, name=self.name, rows=self.rows,
+                               check=self.check), f, indent=1)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------
+    # profile files
+    def _path(self, q):
+        return os.path.join(self.profile_dir, "%d.ngc" % q) if self.profile_dir else None
+
+    def _profiles(self):
+        """[(q, name)] of the profile files, by number."""
+        out = []
+        if not self.profile_dir:
+            return out
+        try:
+            names = os.listdir(self.profile_dir)
+        except OSError:
+            return out
+        for fn in names:
+            m = re.fullmatch(r"(\d+)\.ngc", fn)
+            if not m:
+                continue
+            name = ""
+            try:
+                with open(os.path.join(self.profile_dir, fn)) as f:
+                    first = f.readline().strip()
+                mm = re.fullmatch(r"\((.*)\)", first)
+                if mm and not mm.group(1).startswith("G7x"):
+                    name = mm.group(1)
+            except OSError:
+                pass
+            out.append((int(m.group(1)), name))
+        return sorted(out)
+
+    def _free_q(self):
+        used = {q for q, _n in self._profiles()} if getattr(self, "profile_dir", None) else set()
+        q = 100
+        while q in used:
+            q += 1
+        return q
+
+    # ------------------------------------------------------------------
+    # layout
+    def _label(self, text, cls=None, xalign=0.0):
+        lbl = Gtk.Label(label=text)
+        lbl.set_xalign(xalign)
+        if cls:
+            lbl.get_style_context().add_class(cls)
+        return lbl
+
+    def _button(self, text, handler, tip=None):
+        b = Gtk.Button(label=text)
+        b.connect("clicked", handler)
+        if tip:
+            b.set_tooltip_text(tip)
+        return b
+
+    def _entry(self, width, handler):
+        e = Gtk.Entry()
+        e.set_width_chars(width)
+        e.set_alignment(1.0)
+        e.connect("changed", handler)
+        e.connect("activate", lambda w: w.get_toplevel().child_focus(Gtk.DirectionType.TAB_FORWARD))
+        return e
+
+    def _build(self, root):
+        root.set_spacing(6)
+        root.set_border_width(6)
+
+        # header: number, name, the files
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top.pack_start(self._label("G7x PROFILE", "title"), False, False, 0)
+        top.pack_start(self._label("Q"), False, False, 0)
+        self.e_q = self._entry(6, self._on_header)
+        top.pack_start(self.e_q, False, False, 0)
+        top.pack_start(self._label("Name"), False, False, 0)
+        self.e_name = Gtk.Entry()
+        self.e_name.set_width_chars(18)
+        self.e_name.connect("changed", self._on_header)
+        top.pack_start(self.e_name, True, True, 0)
+        self.c_open = Gtk.ComboBoxText()
+        self.c_open.set_tooltip_text("Open a saved profile")
+        self.c_open.connect("changed", self._on_open)
+        top.pack_start(self.c_open, False, False, 0)
+        self.b_new = self._button("NEW", self._on_new, "Start a new profile")
+        self.b_save = self._button("SAVE", self._on_save, "Write the profile to <Q>.ngc")
+        self.b_delete = self._button("DELETE", self._on_delete, "Delete the file <Q>.ngc")
+        for b in (self.b_new, self.b_save, self.b_delete):
+            b.set_size_request(90, -1)
+            top.pack_start(b, False, False, 0)
+        root.pack_start(top, False, False, 0)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        root.pack_start(body, True, True, 0)
+
+        # left: the rows, the editor of the selected row, the row buttons
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        body.pack_start(left, False, False, 0)
+        self.store = Gtk.ListStore(str, str, str, str, str, str)
+        self.view = Gtk.TreeView(model=self.store)
+        for col, title in enumerate(["#", "Move", "X Ø", "Z", "R", "Corner"]):
+            cell = Gtk.CellRendererText()
+            if col in (COL_N, COL_X, COL_Z, COL_R):
+                cell.set_property("xalign", 1.0)
+            c = Gtk.TreeViewColumn(title, cell, text=col)
+            c.set_min_width(40 if col == COL_N else 90)
+            self.view.append_column(c)
+        self.view.get_selection().connect("changed", self._on_row_selected)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_min_content_height(200)
+        sw.add(self.view)
+        left.pack_start(sw, True, True, 0)
+
+        grid = Gtk.Grid(column_spacing=8, row_spacing=3)
+        self.c_move = Gtk.ComboBoxText()
+        for t in self.move_names:
+            self.c_move.append_text(t)
+        self.c_move.connect("changed", self._on_edit)
+        self.e_x = self._entry(10, self._on_edit)
+        self.e_z = self._entry(10, self._on_edit)
+        self.e_r = self._entry(10, self._on_edit)
+        self.c_corner = Gtk.ComboBoxText()
+        for t in ("None", "Chamfer C", "Fillet A"):
+            self.c_corner.append_text(t)
+        self.c_corner.connect("changed", self._on_edit)
+        self.e_c = self._entry(10, self._on_edit)
+        self.l_row = self._label("", "help")
+        grid.attach(self.l_row, 0, 0, 3, 1)
+        rows = [("Move", self.c_move, None), ("X  Ø  (empty = same)", self.e_x, "x"),
+                ("Z  (empty = same)", self.e_z, "z"), ("R  arc radius", self.e_r, None),
+                ("Corner at the end", self.c_corner, None), ("Corner size", self.e_c, None)]
+        for i, (prompt, w, teach) in enumerate(rows, 1):
+            grid.attach(self._label(prompt), 0, i, 1, 1)
+            grid.attach(w, 1, i, 1, 1)
+            if teach:
+                t = Gtk.Button(label="◀ " + teach.upper())
+                t.get_style_context().add_class("teach")
+                t.set_tooltip_text("Take the current %s position" % teach.upper())
+                t.connect("clicked", self._on_teach, w, teach)
+                grid.attach(t, 2, i, 1, 1)
+        left.pack_start(grid, False, False, 0)
+
+        # ADD / INSERT / REMOVE / UP / DOWN / REVERSE are in gmoccapy's
+        # bottom button bar (gmoccapy_user.py)
+
+        # right: sketch, check settings, the subroutine, status
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        body.pack_start(right, True, True, 0)
+        self.sketch = Gtk.DrawingArea()
+        self.sketch.set_size_request(360, 200)
+        self.sketch.connect("draw", self._on_draw)
+        right.pack_start(self.sketch, True, True, 0)
+
+        chk = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        chk.pack_start(self._label("Check with"), False, False, 0)
+        self.c_cycle = Gtk.ComboBoxText()
+        self.c_cycle.append_text("G71 (passes along Z)")
+        self.c_cycle.append_text("G72 (passes along X)")
+        self.c_cycle.connect("changed", self._on_check)
+        chk.pack_start(self.c_cycle, False, False, 0)
+        self.e_d, self.e_i = (self._entry(5, self._on_check) for _i in range(2))
+        for prompt, w in (("D", self.e_d), ("I", self.e_i)):
+            chk.pack_start(self._label(prompt), False, False, 0)
+            chk.pack_start(w, False, False, 0)
+        right.pack_start(chk, False, False, 0)
+
+        self.gcode = self._label("", "gcode")
+        self.gcode.set_selectable(True)
+        self.gcode.set_yalign(0.0)
+        gsw = Gtk.ScrolledWindow()
+        gsw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        gsw.set_min_content_height(150)
+        gsw.add(self.gcode)
+        right.pack_start(gsw, True, True, 0)
+
+        self.status = self._label("", "status")
+        self.status.set_line_wrap(True)
+        right.pack_start(self.status, False, False, 0)
+
+    # ------------------------------------------------------------------
+    # filling in the widgets
+    def _fill_header(self):
+        self.loading = True
+        self.e_q.set_text(str(self.q))
+        self.e_name.set_text(self.name)
+        self.c_cycle.set_active(0 if self.check["cycle"] == 71 else 1)
+        self.e_d.set_text(self.check["d"])
+        self.e_i.set_text(self.check["i"])
+        self.loading = False
+
+    def _refresh_profiles(self):
+        self.loading = True
+        self.c_open.remove_all()
+        self.c_open.append_text("OPEN ...")
+        self.open_list = self._profiles()
+        for q, name in self.open_list:
+            self.c_open.append_text("%d  %s" % (q, name) if name else str(q))
+        self.c_open.set_active(0)
+        self.loading = False
+
+    def _row_texts(self, i, row):
+        corner = ""
+        if i and row["corner"] != NONE:
+            corner = "%s%s" % (CORNER_WORD[row["corner"]], row["c"].strip())
+        move = ["START", "G1", "G2", "G3"][START if i == 0 else row["g"]]
+        r = row["r"].strip() if i and row["g"] in (CW, CCW) else ""
+        if i and blank(row):
+            return [str(i + 1), move, "", "", r, corner]
+        return [str(i + 1), move, row["x"].strip() or "=", row["z"].strip() or "=", r, corner]
+
+    def _fill_list(self):
+        self.loading = True
+        self.store.clear()
+        for i, row in enumerate(self.rows):
+            self.store.append(self._row_texts(i, row))
+        self.loading = False
+
+    def _select_row(self, i):
+        self.sel = max(0, min(i, len(self.rows) - 1))
+        self.view.get_selection().select_path(Gtk.TreePath(self.sel))
+        self.view.scroll_to_cell(Gtk.TreePath(self.sel), None, False, 0, 0)
+        self._fill_editor()
+
+    def _fill_editor(self):
+        self.loading = True
+        row = self.rows[self.sel]
+        first = self.sel == 0
+        self.l_row.set_text("Row %d: %s" % (self.sel + 1, "start point, the X and Z of the G7x cycle" if first
+                                             else "move to the next point"))
+        self.c_move.set_active(START if first else row["g"])
+        self.c_move.set_sensitive(not first)
+        self.e_x.set_text(row["x"])
+        self.e_z.set_text(row["z"])
+        self.e_r.set_text(row["r"])
+        self.c_corner.set_active(NONE if first else row["corner"])
+        self.c_corner.set_sensitive(not first)
+        self.loading = False
+        self._sensitivity()
+        self._update()
+
+    def _sensitivity(self):
+        row = self.rows[self.sel]
+        first = self.sel == 0
+        loading, self.loading = self.loading, True
+        self.e_r.set_sensitive(not first and row["g"] in (CW, CCW))
+        self.e_c.set_sensitive(not first and row["corner"] != NONE)
+        self.e_c.set_text(row["c"] if row["corner"] != NONE else "")
+        self.loading = loading
+
+    # ------------------------------------------------------------------
+    # user input
+    def _on_row_selected(self, selection):
+        if self.loading:
+            return
+        model, it = selection.get_selected()
+        if it is not None:
+            self.sel = model.get_path(it).get_indices()[0]
+            self._fill_editor()
+
+    def _on_edit(self, widget):
+        if self.loading:
+            return
+        row = self.rows[self.sel]
+        if widget is self.c_move and self.sel > 0 and widget.get_active() >= 0:
+            if widget.get_active() == START:
+                # only the first row is the start
+                self.loading = True
+                widget.set_active(row["g"])
+                self.loading = False
+                return
+            row["g"] = widget.get_active()
+            self._sensitivity()
+        elif widget is self.c_corner and self.sel > 0 and widget.get_active() >= 0:
+            row["corner"] = widget.get_active()
+            self._sensitivity()
+        elif widget is self.e_x:
+            row["x"] = widget.get_text()
+        elif widget is self.e_z:
+            row["z"] = widget.get_text()
+        elif widget is self.e_r:
+            row["r"] = widget.get_text()
+        elif widget is self.e_c:
+            row["c"] = widget.get_text()
+        it = self.store.get_iter(Gtk.TreePath(self.sel))
+        for col, text in enumerate(self._row_texts(self.sel, row)):
+            self.store.set_value(it, col, text)
+        self._changed()
+
+    def _on_header(self, widget):
+        if self.loading:
+            return
+        self.name = self.e_name.get_text()
+        try:
+            q = int(self.e_q.get_text().strip())
+            if q > 0:
+                self.q = q
+        except ValueError:
+            pass
+        self._changed()
+
+    def _on_check(self, widget):
+        if self.loading:
+            return
+        self.check = dict(cycle=71 if self.c_cycle.get_active() == 0 else 72,
+                          d=self.e_d.get_text(), i=self.e_i.get_text())
+        self._changed()
+
+    def _on_teach(self, button, entry, axis):
+        entry.set_text(_n(round(self.pos[0] if axis == "x" else self.pos[1], 4)))
+
+    def _changed(self):
+        self._disarm()
+        self._save_state()
+        self._update()
+
+    def _edit_rows(self, rows, sel):
+        self._disarm()
+        self.rows = rows
+        self.rows[0]["g"] = START
+        self.rows[0]["corner"] = NONE
+        self._fill_list()
+        self._select_row(sel)
+        self._save_state()
+
+    def _on_cmd_pin(self, pin, handler):
+        """A button of gmoccapy's bar was pressed: its pin went true."""
+        if pin.get():
+            handler(None)
+
+    def _on_add(self, b):
+        rows = list(self.rows)
+        rows.insert(self.sel + 1, new_row())
+        self._edit_rows(rows, self.sel + 1)
+
+    def _on_insert(self, b):
+        rows = list(self.rows)
+        at = max(self.sel, 1)       # nothing goes before the start point
+        rows.insert(at, new_row())
+        self._edit_rows(rows, at)
+
+    def _on_remove(self, b):
+        if self.sel == 0:
+            self.status.set_text("The start point cannot be removed")
+            return
+        if len(self.rows) <= 3:
+            self.status.set_text("A profile needs at least two moves")
+            return
+        rows = list(self.rows)
+        del rows[self.sel]
+        self._edit_rows(rows, min(self.sel, len(rows) - 1))
+
+    def _move(self, d):
+        j = self.sel + d
+        if not 1 <= j < len(self.rows) or self.sel == 0:
+            return          # the start point stays the first row
+        try:
+            pts = resolve(self.rows)
+        except ValueError as e:
+            self.status.set_text(str(e))
+            return
+        rows = [dict(r) for r in self.rows]
+        # write both axes, so the rows keep their points when they swap: the
+        # two rows and the next move after them
+        after = [k for k in range(max(self.sel, j) + 1, len(rows)) if not pts[k]["skip"]]
+        for k in [self.sel, j] + after[:1]:
+            if not pts[k]["skip"]:
+                rows[k]["x"], rows[k]["z"] = _n(pts[k]["x"]), _n(pts[k]["z"])
+        rows[self.sel], rows[j] = rows[j], rows[self.sel]
+        self._edit_rows(rows, j)
+
+    def _on_up(self, b):
+        self._move(-1)
+
+    def _on_down(self, b):
+        self._move(1)
+
+    def _on_reverse(self, b):
+        try:
+            rows = reverse_rows(self.rows)
+        except ValueError as e:
+            self.status.set_text(str(e))
+            return
+        self._edit_rows(rows, 0)
+        self.status.set_text("Reversed: the profile now starts at the other end; "
+                             "move the start point there")
+
+    # two presses to confirm DELETE, OPEN over unsaved changes, SAVE over another file
+    def _arm(self, button, action, text):
+        self._disarm()
+        self.armed = (button, action, time.monotonic())
+        if button:
+            button.get_style_context().add_class("armed")
+        self.status.set_text(text)
+
+    def _disarm(self):
+        if self.armed and self.armed[0]:
+            self.armed[0].get_style_context().remove_class("armed")
+        self.armed = None
+
+    def _confirmed(self, button, action):
+        return (self.armed is not None and self.armed[:2] == (button, action)
+                and time.monotonic() - self.armed[2] < 5)
+
+    def _modified(self):
+        """True when the editor holds something its file does not."""
+        try:
+            text = "\n".join(sub_lines(self.q, self.name, self.rows)) + "\n"
+        except ValueError:
+            return True
+        return self.opened != (self.q, text)
+
+    def _read_opened(self):
+        """At start-up: the file of Q, if there is one, is the one in the
+        editor (the work in progress may differ from it)."""
+        self.opened = None
+        path = self._path(self.q)
+        if path and os.path.exists(path):
+            try:
+                with open(path) as f:
+                    self.opened = (self.q, f.read())
+            except OSError:
+                pass
+
+    def _on_new(self, b):
+        if self._modified() and not self._confirmed(b, "new"):
+            self._arm(b, "new", "The profile has unsaved changes: press NEW again to drop them")
+            return
+        self._disarm()
+        self.q, self.name = self._free_q(), ""
+        self._fill_header()
+        self.opened = None
+        self._edit_rows(self._default_rows(), 0)
+        self.status.set_text("New profile %d" % self.q)
+
+    def _on_open(self, combo):
+        if self.loading or combo.get_active() <= 0:
+            return
+        q = self.open_list[combo.get_active() - 1][0]
+        if self._modified() and not self._confirmed(None, ("open", q)):
+            self._arm(None, ("open", q), "The profile has unsaved changes: "
+                      "pick %d again to drop them and open it" % q)
+            self._refresh_profiles()
+            return
+        self._disarm()
+        try:
+            with open(self._path(q)) as f:
+                text = f.read()
+            fq, name, rows = parse_sub(text)
+            if fq != q:
+                raise ValueError("the file holds o%d, not o%d" % (fq, q))
+            if len(rows) < 2:
+                raise ValueError("it has fewer than two moves")
+        except (OSError, ValueError) as e:
+            self.status.set_text("Cannot open %d.ngc: %s" % (q, e))
+            self._refresh_profiles()
+            return
+        self.q, self.name = q, name
+        self._fill_header()
+        self.opened = (q, text)
+        self._edit_rows(rows, 0)
+        self._refresh_profiles()
+        self.status.set_text("Opened %s" % self._path(q))
+
+    def _on_save(self, b):
+        if not self.profile_dir:
+            self.status.set_text("No %s directory in SUBROUTINE_PATH" % PROFILE_DIR_NAME)
+            return
+        try:
+            q = int(self.e_q.get_text().strip())
+            if q <= 0:
+                raise ValueError
+        except ValueError:
+            self.status.set_text("Q must be a whole number larger than 0")
+            return
+        self.q = q
+        try:
+            text = "\n".join(sub_lines(q, self.name, self.rows)) + "\n"
+        except ValueError as e:
+            self.status.set_text("Not saved: %s" % e)
+            return
+        if self._job:
+            # the check of the last change has not run yet
+            GLib.source_remove(self._job)
+            self._run_check()
+        if self.preview_error and not self._confirmed(b, ("err", q)):
+            self._arm(b, ("err", q), "The check gave an error (%s): press SAVE again "
+                      "to save it anyway" % self.preview_error)
+            return
+        path = self._path(q)
+        if (os.path.exists(path) and (self.opened is None or self.opened[0] != q)
+                and not self._confirmed(b, ("over", q))):
+            self._arm(b, ("over", q), "%d.ngc already exists: press SAVE again to "
+                      "overwrite it" % q)
+            return
+        self._disarm()
+        try:
+            with open(path + ".tmp", "w") as f:
+                f.write(text)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            self.status.set_text("Cannot write %s: %s" % (path, e))
+            return
+        self.opened = (q, text)
+        self._refresh_profiles()
+        self._save_state()
+        self._update()
+        self.status.set_text("Saved %s" % path)
+
+    def _on_delete(self, b):
+        path = self._path(self.q)
+        if not path or not os.path.exists(path):
+            self.status.set_text("There is no file %d.ngc" % self.q)
+            return
+        if not self._confirmed(b, ("del", self.q)):
+            self._arm(b, ("del", self.q), "Press DELETE again to delete %s" % path)
+            return
+        self._disarm()
+        try:
+            os.remove(path)
+        except OSError as e:
+            self.status.set_text("Cannot delete %s: %s" % (path, e))
+            return
+        if self.opened and self.opened[0] == self.q:
+            self.opened = None
+        self._refresh_profiles()
+        self._update()
+        self.status.set_text("Deleted %s; the profile is still in the editor" % path)
+
+    # ------------------------------------------------------------------
+    # the subroutine, the call and the check by the interpreter
+    def _check_values(self):
+        vals = []
+        for key, what in (("d", "D"), ("i", "I")):
+            try:
+                vals.append(float(self.check[key].strip().replace(",", ".")))
+            except ValueError:
+                raise ValueError("Check: %s '%s' is not a number" % (what, self.check[key].strip()))
+        d, i = vals
+        if i <= 0 or d < 0:
+            raise ValueError("Check: I must be larger than 0, D not negative")
+        return self.check["cycle"], d, i
+
+    preview_error = None
+
+    def _update(self):
+        """Show the subroutine and the calls, and check them (later)."""
+        self.preview_error = None
+        try:
+            pts = resolve(self.rows)
+            lines = sub_lines(self.q, self.name, self.rows)
+        except ValueError as e:
+            self.gcode.set_text("")
+            self.status.set_text(str(e))
+            self.preview_error = str(e)
+            self.contour, self.rough = [], []
+            self.sketch.queue_draw()
+            return
+        calls = []
+        try:
+            cycle, d, i = self._check_values()
+            xs, zs = pts[0]["x"], pts[0]["z"]
+            calls = ["G%d Q%d X%s Z%s D%s I%s R0.5" % (cycle, self.q, _n(xs), _n(zs), _n(d), _n(i)),
+                     "G70 Q%d X%s Z%s" % (self.q, _n(xs), _n(zs))]
+        except ValueError as e:
+            self.status.set_text(str(e))
+        where = self._path(self.q) or "%d.ngc" % self.q
+        path = self._path(self.q)
+        if not self._modified():
+            state = "saved"
+        elif self.opened is None and not (path and os.path.exists(path)):
+            state = "not saved"
+        elif self.opened is None or self.opened[0] != self.q:
+            state = "not saved; SAVE overwrites the file %d.ngc there" % self.q
+        else:
+            state = "changed, not saved"
+        self.gcode.set_text("(%s: %s)\n(call it with, e.g.:)\n%s\n\n%s"
+                            % (where, state, "\n".join(calls), "\n".join(lines)))
+        if not (self.armed and self.status.get_text()):
+            self.status.set_text("")
+        if self._job:
+            GLib.source_remove(self._job)
+        self._job = GLib.timeout_add(250, self._run_check)
+        self.sketch.queue_draw()
+
+    def _run_check(self):
+        self._job = None
+        self.contour, self.rough = [], []
+        if gcode is None:
+            return False
+        try:
+            pts = resolve(self.rows)
+            sub = sub_lines(self.q, self.name, self.rows)
+            cycle, d, i = self._check_values()
+        except ValueError:
+            return False
+        xs, zs = pts[0]["x"], pts[0]["z"]
+        head = ["G18 G21 G90 G40 G7 F100"] + sub + ["G0 X%s Z%s" % (_n(xs), _n(zs))]
+        self.contour, err1 = self._parse(head + ["G70 Q%d X%s Z%s" % (self.q, _n(xs), _n(zs))])
+        self.rough, err2 = self._parse(head + ["G%d Q%d X%s Z%s D%s I%s R0.5"
+                                               % (cycle, self.q, _n(xs), _n(zs), _n(d), _n(i))])
+        err = err1 or (err2 and "G%d: %s" % (cycle, err2))
+        if err:
+            self.preview_error = err
+            if not self.armed:
+                self.status.set_text("Check: %s" % err)
+        self.sketch.queue_draw()
+        return False
+
+    def _parse(self, lines):
+        try:
+            os.makedirs(RUN_DIR, exist_ok=True)
+            name = os.path.join(RUN_DIR, "check.ngc")
+            with open(name, "w") as f:
+                f.write("\n".join(lines) + "\nM2\n")
+            canon = g7x_cycle._PathCanon(self.stat, os.path.join(RUN_DIR, "check.var"))
+            result, _seq = gcode.parse(name, canon, "G21", "G18")
+        except Exception as e:      # never let the check break the panel
+            return [], str(e)
+        mm = 25.4
+        path = [((a[2] * mm, a[0] * mm), (b[2] * mm, b[0] * mm)) for a, b in canon.feeds]
+        err = gcode.strerror(result) if result > gcode.MIN_ERROR else None
+        return path, err
+
+    # ------------------------------------------------------------------
+    # machine position, for the teach buttons and the sketch
+    def _poll(self):
+        try:
+            self.stat.poll()
+        except linuxcnc.error:
+            return True
+        s = self.stat
+        x = s.actual_position[0] - s.g5x_offset[0] - s.g92_offset[0] - s.tool_offset[0]
+        z = s.actual_position[2] - s.g5x_offset[2] - s.g92_offset[2] - s.tool_offset[2]
+        x *= 2
+        if (round(x, 3), round(z, 3)) != (round(self.pos[0], 3), round(self.pos[1], 3)):
+            self.pos = (x, z)
+            self.sketch.queue_draw()
+        if self.armed and time.monotonic() - self.armed[2] > 5:
+            self._disarm()
+            self.status.set_text("")
+        return True
+
+    # ------------------------------------------------------------------
+    # sketch: Z to the right, X (radius) up for a back tool lathe, down for
+    # a front tool lathe, as gmoccapy's preview
+    def _polyline(self, pts):
+        """The rows as (z, r) points, arcs as segments, without corners;
+        and the index in it where each row ends."""
+        line, ends = [(pts[0]["z"], pts[0]["x"] / 2)], [0]
+        for p in pts[1:]:
+            a, b = line[-1], (p["z"], p["x"] / 2)
+            if p["skip"]:
+                pass
+            elif p["r"] is not None:
+                line += g7x_cycle.G7xCyclePanel._arc(a, b, p["r"], p["g"] == CW)[1:]
+            else:
+                line.append(b)
+            ends.append(len(line) - 1)
+        return line, ends
+
+    def _on_draw(self, area, cr):
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        cr.set_source_rgb(0.08, 0.08, 0.08)
+        cr.paint()
+        try:
+            pts = resolve(self.rows)
+        except ValueError:
+            pts = None
+        line, ends = self._polyline(pts) if pts else ([], [])
+        start = (pts[0]["z"], pts[0]["x"] / 2) if pts else None
+        allp = (line + [(0.0, 0.0)] + [p for s in self.rough + self.contour for p in s]
+                + ([start] if start else []))
+        zl = [p[0] for p in allp]
+        rl = [p[1] for p in allp]
+        span = max(max(zl) - min(zl), max(rl) - min(rl), 1.0)
+        zmin, zmax = min(zl) - 0.08 * span, max(zl) + 0.08 * span
+        rmin, rmax = min(rl) - 0.08 * span, max(rl) + 0.08 * span
+        sc = min((w - 20) / (zmax - zmin), (h - 20) / (rmax - rmin))
+        ox = w / 2 - sc * (zmin + zmax) / 2
+        ys = -1 if self.back_tool else 1
+        oy = h / 2 - ys * sc * (rmin + rmax) / 2
+
+        def tr(p):
+            return ox + sc * p[0], oy + ys * sc * p[1]
+
+        cr.set_source_rgb(0.4, 0.4, 0.4)
+        cr.set_dash([6, 4])
+        cr.move_to(0, oy)
+        cr.line_to(w, oy)
+        cr.stroke()
+        cr.set_dash([])
+        # roughing passes
+        if self.rough:
+            cr.set_source_rgba(0.9, 0.6, 0.1, 0.8)
+            cr.set_line_width(1)
+            for a, b in self.rough:
+                cr.move_to(*tr(a))
+                cr.line_to(*tr(b))
+            cr.stroke()
+        # the profile: as the interpreter finishes it (corners included),
+        # or the rows without corners when it cannot
+        cr.set_source_rgb(0.5, 0.9, 0.5)
+        cr.set_line_width(2.5)
+        if self.contour:
+            for a, b in self.contour:
+                cr.move_to(*tr(a))
+                cr.line_to(*tr(b))
+            cr.stroke()
+        elif line:
+            cr.move_to(*tr(line[0]))
+            for p in line[1:]:
+                cr.line_to(*tr(p))
+            cr.stroke()
+        # the selected row
+        if line and self.sel < len(ends):
+            cr.set_source_rgb(1.0, 0.95, 0.3)
+            cr.set_line_width(4)
+            if self.sel == 0 or pts[self.sel]["skip"]:
+                # the start point, or where a blank row would start
+                x, y = tr(line[ends[self.sel]])
+                cr.arc(x, y, 7, 0, 2 * math.pi)
+            else:
+                seg = line[ends[self.sel - 1]:ends[self.sel] + 1]
+                cr.move_to(*tr(seg[0]))
+                for p in seg[1:]:
+                    cr.line_to(*tr(p))
+            cr.stroke()
+        # row numbers at the points
+        cr.set_font_size(12)
+        for i, k in enumerate(ends):
+            if pts[i]["skip"]:
+                continue
+            x, y = tr(line[k])
+            cr.set_source_rgb(0.85, 0.85, 0.85)
+            cr.arc(x, y, 3, 0, 2 * math.pi)
+            cr.fill()
+            cr.move_to(x + 5, y - 5)
+            cr.show_text(str(i + 1))
+        # the start point, and the move from it to the profile (rapid in G70)
+        if start and len(line) >= 2:
+            cr.set_source_rgb(0.4, 0.7, 1.0)
+            cr.set_line_width(1.5)
+            cr.set_dash([4, 4])
+            cr.move_to(*tr(line[0]))
+            cr.line_to(*tr(line[1]))
+            cr.stroke()
+            cr.set_dash([])
+        if start:
+            x, y = tr(start)
+            cr.set_source_rgb(0.4, 0.7, 1.0)
+            cr.set_line_width(1.5)
+            cr.move_to(x - 6, y - 6)
+            cr.line_to(x + 6, y + 6)
+            cr.move_to(x - 6, y + 6)
+            cr.line_to(x + 6, y - 6)
+            cr.stroke()
+        if len(line) >= 2:
+            (x1, y1), (x2, y2) = tr(line[0]), tr(line[1])
+            L = math.hypot(x2 - x1, y2 - y1)
+            if L > 1:
+                ux, uy = (x2 - x1) / L, (y2 - y1) / L
+                mx, my = x1 + ux * min(L / 2, 30), y1 + uy * min(L / 2, 30)
+                cr.set_source_rgb(0.5, 0.9, 0.5)
+                cr.move_to(mx + 9 * ux, my + 9 * uy)
+                cr.line_to(mx - 5 * ux - 5 * uy, my - 5 * uy + 5 * ux)
+                cr.line_to(mx - 5 * ux + 5 * uy, my - 5 * uy - 5 * ux)
+                cr.close_path()
+                cr.fill()
+        # the tool position
+        x, y = tr((self.pos[1], self.pos[0] / 2))
+        cr.set_source_rgb(1.0, 0.3, 0.3)
+        cr.move_to(x, y)
+        cr.line_to(x + 7, y + ys * 12)
+        cr.line_to(x - 7, y + ys * 12)
+        cr.close_path()
+        cr.fill()
+        # axis directions, bottom left
+        cr.set_source_rgb(0.6, 0.6, 0.6)
+        cr.set_line_width(1.5)
+        bx, by = 14, (h - 14 if ys < 0 else h - 44)
+        cr.move_to(bx, by)
+        cr.line_to(bx + 30, by)
+        cr.move_to(bx, by)
+        cr.line_to(bx, by + ys * 30)
+        cr.stroke()
+        cr.move_to(bx + 33, by + 4)
+        cr.show_text("Z+")
+        cr.move_to(bx + 4, by + ys * 30 + (10 if ys > 0 else 0))
+        cr.show_text("X+")
+        # legend
+        cr.set_font_size(11)
+        for k, (rgb, text) in enumerate((((0.5, 0.9, 0.5), "profile (G70)"),
+                                         ((0.9, 0.6, 0.1), "roughing (G%d)" % self.check["cycle"]),
+                                         ((0.4, 0.7, 1.0), "X start point"))):
+            cr.set_source_rgb(*rgb)
+            cr.move_to(w - 130, 16 + 15 * k)
+            cr.show_text(text)
+
+
+def get_handlers(halcomp, builder, useropts):
+    return [G7xEditorPanel(halcomp, builder, useropts)]

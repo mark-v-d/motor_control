@@ -28,51 +28,66 @@ self.widgets.hal_status.connect("mode-manual", _g7x_keep_user_tab)
 # (gmoccapy exec()s this file inside a method: a function here sees the
 # names defined here only when they are passed as default arguments.)
 #
-# G7x_cycle: LOAD / GO / STOP in the bottom button bar, so that the hardware
-# buttons below the screen (gmoccapy.h-button.button-N, which press the N-th
-# slot of the bar in view) work for them.  The bar is an extra page of
-# ntb_button, shown while the G7x_cycle user tab is in view.  The buttons
-# pulse the panel's pins g7x_cycle.load / go / stop; LOAD and GO follow
-# g7x_cycle.ready.  The slots match the AUTO bar: LOAD 0, GO 2 (run),
-# STOP 3.
+# Bottom bars of the user tabs, so that the hardware buttons below the
+# screen (gmoccapy.h-button.button-N, which press the N-th slot of the bar
+# in view) work for them.  Each bar is an extra page of ntb_button, shown
+# while its user tab is in view; its buttons pulse the panel's pins.
+#  - G7x_cycle: LOAD / GO / STOP pulse g7x_cycle.load / go / stop; LOAD and
+#    GO follow g7x_cycle.ready.  The slots match the AUTO bar: LOAD 0,
+#    GO 2 (run), STOP 3.
+#  - G7x_editor: the row buttons, pins g7x_editor.add / insert / remove /
+#    up / down / reverse.
 from gi.repository import Gtk as _g7x_Gtk, GLib as _g7x_GLib
 
 
 def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
     nb = gui.widgets.ntb_button
-    bar = Gtk.ButtonBox(orientation=Gtk.Orientation.HORIZONTAL)
-    bar.set_homogeneous(True)
+    pages = {}          # user tab label -> page of ntb_button
+    prev = [None]       # the page of ntb_button a tab's bar replaced
 
     def pulse(button, pin):
         try:
-            hal.set_p("g7x_cycle." + pin, "1")
+            hal.set_p(pin, "1")
         except Exception:
-            return      # no G7x_cycle panel
-        GLib.timeout_add(200, lambda: hal.set_p("g7x_cycle." + pin, "0") and False)
+            return      # no such panel
+        GLib.timeout_add(200, lambda: hal.set_p(pin, "0") and False)
 
-    def button(text, pin):
-        b = Gtk.Button(label=text)
-        b.set_size_request(90, 56)
-        b.set_halign(Gtk.Align.CENTER)
-        b.set_valign(Gtk.Align.CENTER)
-        b.connect("clicked", pulse, pin)
-        b.get_child().set_markup("<b>%s</b>" % text)
-        return b
+    def bar(tab, comp, slots):
+        """A bar of 10 slots for user tab `tab`: slots are (text, pin of
+        component comp) or None.  Returns {pin: button}."""
+        box = Gtk.ButtonBox(orientation=Gtk.Orientation.HORIZONTAL)
+        box.set_homogeneous(True)
+        buttons = {}
+        for slot in (list(slots) + [None] * 10)[:10]:
+            if slot is None:
+                box.pack_start(Gtk.Label(label=""), True, True, 0)
+                continue
+            text, pin = slot
+            b = Gtk.Button(label=text)
+            b.set_size_request(90, 56)
+            b.set_halign(Gtk.Align.CENTER)
+            b.set_valign(Gtk.Align.CENTER)
+            b.connect("clicked", pulse, "%s.%s" % (comp, pin))
+            b.get_child().set_markup("<b>%s</b>" % text)
+            box.pack_start(b, True, True, 0)
+            buttons[pin] = b
+        box.show_all()
+        pages[tab] = nb.append_page(box, None)
+        return buttons
 
-    load = button("LOAD", "load")
-    go = button("GO", "go")
-    for w in [load, None, go, button("STOP", "stop")] + [None] * 6:
-        bar.pack_start(w or Gtk.Label(label=""), True, True, 0)
-    bar.show_all()
-    page = nb.append_page(bar, None)
-    prev = [None]       # the page of ntb_button the G7x bar replaced
+    cycle = bar("G7x_cycle", "g7x_cycle",
+                [("LOAD", "load"), None, ("GO", "go"), ("STOP", "stop")])
+    bar("G7x_editor", "g7x_editor",
+        [("ADD", "add"), ("INSERT", "insert"), ("REMOVE", "remove"),
+         ("▲ UP", "up"), ("▼ DOWN", "down"), ("REVERSE", "reverse")])
 
     def tab_in_view():
+        """The label of the user tab in view, or None."""
         if not gui.widgets.tbtn_user_tabs.get_active():
-            return False
+            return None
         tabs = gui.widgets.ntb_user_tabs
         child = tabs.get_nth_page(tabs.get_current_page())
-        return child is not None and (tabs.get_tab_label_text(child) or "").strip() == "G7x_cycle"
+        return None if child is None else (tabs.get_tab_label_text(child) or "").strip()
 
     def mode_page():
         # gmoccapy's bar for the mode: _BB_MANUAL 0, _BB_MDI 1, _BB_AUTO 2
@@ -83,13 +98,16 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
         return 0
 
     def sync(*_args):
-        """Show the G7x bar exactly while the G7x_cycle tab is in view."""
+        """Show a tab's bar exactly while that user tab is in view."""
         current = nb.get_current_page()
-        if tab_in_view():
-            if current != page:
-                prev[0] = current
-                nb.set_current_page(page)
-        elif current == page:
+        want = pages.get(tab_in_view())
+        ours = current in pages.values()
+        if want is not None:
+            if current != want:
+                if not ours:
+                    prev[0] = current
+                nb.set_current_page(want)
+        elif ours:
             # gmoccapy sets its own page after this when it changes the mode
             nb.set_current_page(prev[0] if prev[0] is not None else mode_page())
             prev[0] = None
@@ -99,8 +117,8 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
             ready = bool(hal.get_value("g7x_cycle.ready"))
         except Exception:
             ready = False
-        load.set_sensitive(ready)
-        go.set_sensitive(ready)
+        cycle["load"].set_sensitive(ready)
+        cycle["go"].set_sensitive(ready)
         return True
 
     gui.widgets.tbtn_user_tabs.connect("toggled", sync)
