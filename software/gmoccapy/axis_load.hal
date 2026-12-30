@@ -1,0 +1,4 @@
+setp axis_load2.feed 100
+setp axis_load2.rapid 90
+setp axis_load2.load_x 3
+setp axis_load2.load_z 1

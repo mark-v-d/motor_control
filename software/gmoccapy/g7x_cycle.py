@@ -965,7 +965,7 @@ class G7xCyclePanel:
         # gmoccapy leaves the user tabs when the mode changes to AUTO; while
         # this pin is set it shows them again (gmoccapy_user.py): GO keeps
         # this panel in view, LOAD shows the normal interface
-        self.keep_user_tab = halcomp.newpin("keep-user-tab", hal.HAL_BIT, hal.HAL_OUT)
+        self.keep_user_tab = halcomp.newpin("keep-user-tab", hal.Type.BOOL, hal.Dir.OUT)
         self._keep_job = None
 
         # Follow the machine's tool side, like gmoccapy's lathe preview:
