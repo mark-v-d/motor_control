@@ -18,7 +18,9 @@ is not in the subroutine; it is kept in a comment of the file, for the
 calls shown and for the check.  Every next row is a move of the
 subroutine, a line or arc to the next point, the first one from the start
 point, optionally with a chamfer (C) or fillet (A) at its end point.  X is a
-diameter (G7).  An empty X or Z keeps that of the row before.  The profile
+diameter (G7).  An empty X or Z keeps that of the row before.  Instead of
+X and Z a move can give U and W, increments from the point before (U of
+the diameter), as G7x reads them in the profile.  The profile
 starts at the end where the passes start and runs in the direction of the
 cut.  The sketch shows the profile and the roughing
 passes as the interpreter runs them with the check settings, so an
@@ -42,7 +44,7 @@ import time
 
 import gi
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gtk, Gdk, GLib, Pango
 
 import hal
 import hal_glib
@@ -80,8 +82,13 @@ def _num(text, what, row, allow_empty=False):
         raise ValueError("Row %d: %s '%s' is not a number" % (row, what, t))
 
 
-def new_row(g=LINE, x="", z="", r="", corner=NONE, c=""):
-    return dict(g=g, x=x, z=z, r=r, corner=corner, c=c)
+def new_row(g=LINE, x="", z="", r="", corner=NONE, c="", xm=0, zm=0):
+    """xm / zm: 0 when x / z is absolute (X, Z), 1 when it is an increment
+    from the point before (U, a diameter; W)."""
+    return dict(g=g, x=x, z=z, r=r, corner=corner, c=c, xm=xm, zm=zm)
+
+
+ROW_KEYS = ("g", "x", "z", "r", "corner", "c", "xm", "zm")
 
 
 def blank(row):
@@ -104,14 +111,14 @@ def resolve(rows):
             out.append(dict(out[-1], g=LINE, r=None, corner=NONE, c=None, skip=True))
             continue
         g = START if i == 1 else row["g"]
-        xn = _num(row["x"], "X", i, allow_empty=i > 1)
-        zn = _num(row["z"], "Z", i, allow_empty=i > 1)
+        xinc = i > 1 and row.get("xm", 0) == 1
+        zinc = i > 1 and row.get("zm", 0) == 1
+        xn = _num(row["x"], "U" if xinc else "X", i, allow_empty=i > 1)
+        zn = _num(row["z"], "W" if zinc else "Z", i, allow_empty=i > 1)
         if xn is not None:
-            x = xn
+            x = x + xn if xinc else xn
         if zn is not None:
-            z = zn
-        if x < 0:
-            raise ValueError("Row %d: X is below the centre line" % i)
+            z = z + zn if zinc else zn
         if i > 1 and first_move:
             first_move = False
             if g in (CW, CCW):
@@ -155,9 +162,13 @@ def sub_lines(q, name, rows, explicit=None):
         if p["skip"]:
             continue
         words = ["G%d" % p["g"]]
-        for axis in ("x", "z"):
-            if explicit or row[axis].strip():
+        for axis, inc in (("x", "U"), ("z", "W")):
+            if explicit:
                 words.append("%s%s" % (axis.upper(), _n(p[axis])))
+            elif row[axis].strip():
+                # U and W, increments in the profile, as G7x reads them
+                letter = inc if row.get(axis + "m", 0) == 1 else axis.upper()
+                words.append("%s%s" % (letter, _n(float(row[axis].replace(",", ".")))))
         if p["r"] is not None:
             words.append("R%s" % _n(p["r"]))
         if p["corner"] != NONE:
@@ -206,13 +217,15 @@ def parse_sub(text):
                     pass
                 else:
                     raise ValueError("G%s cannot be edited here" % value)
-            elif letter in "XZRAC":
+            elif letter in "XZUWRAC":
                 w[letter] = value
             elif letter in "FST":
                 pass
             else:
-                raise ValueError("'%s' cannot be edited here: only X, Z, R, A and C" % letter)
-        if not ("X" in w or "Z" in w):
+                raise ValueError("'%s' cannot be edited here: only X, Z, U, W, R, A and C" % letter)
+        if ("X" in w and "U" in w) or ("Z" in w and "W" in w):
+            raise ValueError("X and U, or Z and W, on one line")
+        if not any(a in w for a in "XZUW"):
             continue
         if g in (2, 3) and "R" not in w:
             raise ValueError("Arcs with I and K cannot be edited here, only with R")
@@ -222,8 +235,9 @@ def parse_sub(text):
         elif "C" in w:
             corner, c = CHAMFER, w["C"]
         rows.append(new_row(LINE if g in (0, 1) else g,
-                            w.get("X", ""), w.get("Z", ""),
-                            w.get("R", "") if g in (2, 3) else "", corner, c))
+                            w.get("X", w.get("U", "")), w.get("Z", w.get("W", "")),
+                            w.get("R", "") if g in (2, 3) else "", corner, c,
+                            xm=1 if "U" in w else 0, zm=1 if "W" in w else 0))
     if q is None:
         raise ValueError("No 'oNNN sub' in the file")
     return q, name, rows
@@ -269,6 +283,9 @@ COL_N, COL_MOVE, COL_X, COL_Z, COL_R, COL_CORNER = range(6)
 
 
 class G7xEditorPanel:
+    # for g7x_cycle's _tool_shape
+    LATHE_SHAPES = g7x_cycle.G7xCyclePanel.LATHE_SHAPES
+
     def __init__(self, halcomp, builder, useropts):
         self.stat = linuxcnc.stat()
         self.pos = (0.0, 0.0)          # current X Ø, Z in work coordinates
@@ -372,7 +389,7 @@ class G7xEditorPanel:
                 saved = json.load(f)
             state["q"] = int(saved.get("q", state["q"]))
             state["name"] = str(saved.get("name", ""))
-            rows = [new_row(**{k: r[k] for k in ("g", "x", "z", "r", "corner", "c") if k in r})
+            rows = [new_row(**{k: r[k] for k in ROW_KEYS if k in r})
                     for r in saved.get("rows", [])]
             if len(rows) >= 1:
                 rows[0]["g"] = START
@@ -516,11 +533,20 @@ class G7xEditorPanel:
         self.e_c = self._entry(10, self._on_edit)
         self.l_row = self._label("", "help")
         grid.attach(self.l_row, 0, 0, 3, 1)
-        rows = [("Move", self.c_move, None), ("X  Ø  (empty = same)", self.e_x, "x"),
-                ("Z  (empty = same)", self.e_z, "z"), ("R  arc radius", self.e_r, None),
+        # X or U (an increment of the Ø), Z or W (an increment)
+        self.c_xm = Gtk.ComboBoxText()
+        for t in ("X  Ø  (empty = same)", "U  Ø increment"):
+            self.c_xm.append_text(t)
+        self.c_xm.connect("changed", self._on_edit)
+        self.c_zm = Gtk.ComboBoxText()
+        for t in ("Z  (empty = same)", "W  increment"):
+            self.c_zm.append_text(t)
+        self.c_zm.connect("changed", self._on_edit)
+        rows = [("Move", self.c_move, None), (self.c_xm, self.e_x, "x"),
+                (self.c_zm, self.e_z, "z"), ("R  arc radius", self.e_r, None),
                 ("Corner at the end", self.c_corner, None), ("Corner size", self.e_c, None)]
         for i, (prompt, w, teach) in enumerate(rows, 1):
-            grid.attach(self._label(prompt), 0, i, 1, 1)
+            grid.attach(self._label(prompt) if isinstance(prompt, str) else prompt, 0, i, 1, 1)
             grid.attach(w, 1, i, 1, 1)
             if teach:
                 t = Gtk.Button(label="◀ " + teach.upper())
@@ -554,14 +580,13 @@ class G7xEditorPanel:
             chk.pack_start(w, False, False, 0)
         right.pack_start(chk, False, False, 0)
 
+        # four lines: the file and its state, and the calls; the whole file
+        # is in the tooltip, so the sketch gets the room
         self.gcode = self._label("", "gcode")
         self.gcode.set_selectable(True)
-        self.gcode.set_yalign(0.0)
-        gsw = Gtk.ScrolledWindow()
-        gsw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        gsw.set_min_content_height(150)
-        gsw.add(self.gcode)
-        right.pack_start(gsw, True, True, 0)
+        self.gcode.set_lines(4)
+        self.gcode.set_ellipsize(Pango.EllipsizeMode.END)
+        right.pack_start(self.gcode, False, False, 0)
 
         self.status = self._label("", "status")
         self.status.set_line_wrap(True)
@@ -596,7 +621,12 @@ class G7xEditorPanel:
         r = row["r"].strip() if i and row["g"] in (CW, CCW) else ""
         if i and blank(row):
             return [str(i + 1), move, "", "", r, corner]
-        return [str(i + 1), move, row["x"].strip() or "=", row["z"].strip() or "=", r, corner]
+        def axis(key, inc):
+            text = row[key].strip()
+            if not text:
+                return "="
+            return inc + text if i and row.get(key + "m", 0) == 1 else text
+        return [str(i + 1), move, axis("x", "U"), axis("z", "W"), r, corner]
 
     def _fill_list(self):
         self.loading = True
@@ -619,6 +649,10 @@ class G7xEditorPanel:
                                              else "move to the next point"))
         self.c_move.set_active(START if first else row["g"])
         self.c_move.set_sensitive(not first)
+        self.c_xm.set_active(0 if first else row.get("xm", 0))
+        self.c_zm.set_active(0 if first else row.get("zm", 0))
+        self.c_xm.set_sensitive(not first)
+        self.c_zm.set_sensitive(not first)
         self.e_x.set_text(row["x"])
         self.e_z.set_text(row["z"])
         self.e_r.set_text(row["r"])
@@ -663,6 +697,21 @@ class G7xEditorPanel:
         elif widget is self.c_corner and self.sel > 0 and widget.get_active() >= 0:
             row["corner"] = widget.get_active()
             self._sensitivity()
+        elif widget in (self.c_xm, self.c_zm) and self.sel > 0 and widget.get_active() >= 0:
+            axis = "x" if widget is self.c_xm else "z"
+            mode = widget.get_active()
+            # keep the point: rewrite the value as an increment or absolute
+            try:
+                pts = resolve(self.rows)
+            except ValueError:
+                pts = None
+            if pts and row[axis].strip() and mode != row.get(axis + "m", 0):
+                value = pts[self.sel][axis] - (pts[self.sel - 1][axis] if mode == 1 else 0)
+                row[axis] = _n(round(value, 4))
+                self.loading = True
+                (self.e_x if axis == "x" else self.e_z).set_text(row[axis])
+                self.loading = False
+            row[axis + "m"] = mode
         elif widget is self.e_x:
             row["x"] = widget.get_text()
         elif widget is self.e_z:
@@ -696,7 +745,16 @@ class G7xEditorPanel:
         self._changed()
 
     def _on_teach(self, button, entry, axis):
-        entry.set_text(_n(round(self.pos[0] if axis == "x" else self.pos[1], 4)))
+        value = self.pos[0] if axis == "x" else self.pos[1]
+        if self.sel > 0 and self.rows[self.sel].get(axis + "m", 0) == 1:
+            # U / W: the increment from the point before
+            try:
+                prev = resolve(self.rows)[self.sel - 1]
+            except ValueError as e:
+                self.status.set_text("U / W need the rows before: %s" % e)
+                return
+            value -= prev[axis]
+        entry.set_text(_n(round(value, 4)))
 
     def _changed(self):
         self._disarm()
@@ -754,7 +812,7 @@ class G7xEditorPanel:
         after = [k for k in range(max(self.sel, j) + 1, len(rows)) if not pts[k]["skip"]]
         for k in [self.sel, j] + after[:1]:
             if not pts[k]["skip"]:
-                rows[k]["x"], rows[k]["z"] = _n(pts[k]["x"]), _n(pts[k]["z"])
+                rows[k].update(x=_n(pts[k]["x"]), z=_n(pts[k]["z"]), xm=0, zm=0)
         rows[self.sel], rows[j] = rows[j], rows[self.sel]
         self._edit_rows(rows, j)
 
@@ -963,8 +1021,9 @@ class G7xEditorPanel:
             state = "not saved; SAVE overwrites the file %d.ngc there" % self.q
         else:
             state = "changed, not saved"
-        self.gcode.set_text("(%s: %s)\n(call it with, e.g.:)\n%s\n\n%s"
-                            % (where, state, "\n".join(calls), "\n".join(lines)))
+        self.gcode.set_text("(%s: %s)\n(call it with, e.g.:)\n%s"
+                            % (where, state, "\n".join(calls)))
+        self.gcode.set_tooltip_text("\n".join(lines))
         if not (self.armed and self.status.get_text()):
             self.status.set_text("")
         if self._job:
@@ -1022,6 +1081,9 @@ class G7xEditorPanel:
         x = s.actual_position[0] - s.g5x_offset[0] - s.g92_offset[0] - s.tool_offset[0]
         z = s.actual_position[2] - s.g5x_offset[2] - s.g92_offset[2] - s.tool_offset[2]
         x *= 2
+        if s.tool_in_spindle != getattr(self, "_drawn_tool", None):
+            self._drawn_tool = s.tool_in_spindle     # another tool shape
+            self.sketch.queue_draw()
         if (round(x, 3), round(z, 3)) != (round(self.pos[0], 3), round(self.pos[1], 3)):
             self.pos = (x, z)
             self.sketch.queue_draw()
@@ -1156,14 +1218,36 @@ class G7xEditorPanel:
                 cr.line_to(mx - 5 * ux + 5 * uy, my - 5 * uy - 5 * ux)
                 cr.close_path()
                 cr.fill()
-        # the tool position
-        x, y = tr((self.pos[1], self.pos[0] / 2))
-        cr.set_source_rgb(1.0, 0.3, 0.3)
-        cr.move_to(x, y)
-        cr.line_to(x + 7, y + ys * 12)
-        cr.line_to(x - 7, y + ys * 12)
-        cr.close_path()
-        cr.fill()
+        # the loaded tool at its position, drawn like gremlin draws a lathe
+        # tool (flanks scaled to the profile); it is not zoomed for: outside
+        # the view it is not seen
+        tool = (self.pos[1], self.pos[0] / 2)
+        cspan = max(max(zl) - min(zl), max(rl) - min(rl), 1.0)
+        shape = g7x_cycle.G7xCyclePanel._tool_shape(
+            self, min(9.525 * (self.stat.linear_units or 1.0), cspan / 8))
+        if shape:
+            cross, outline = shape
+            cr.move_to(*tr((tool[0] + outline[0][0], tool[1] + outline[0][1])))
+            for dz, dr in outline[1:]:
+                cr.line_to(*tr((tool[0] + dz, tool[1] + dr)))
+            cr.close_path()
+            cr.set_source_rgba(0.85, 0.85, 0.85, 0.35)
+            cr.fill_preserve()
+            cr.set_source_rgb(0.85, 0.85, 0.85)
+            cr.set_line_width(1)
+            cr.stroke()
+            for (z1, r1), (z2, r2) in cross:
+                cr.move_to(*tr((tool[0] + z1, tool[1] + r1)))
+                cr.line_to(*tr((tool[0] + z2, tool[1] + r2)))
+            cr.stroke()
+        else:
+            x, y = tr(tool)
+            cr.set_source_rgb(1.0, 0.3, 0.3)
+            cr.move_to(x, y)
+            cr.line_to(x + 7, y + ys * 12)
+            cr.line_to(x - 7, y + ys * 12)
+            cr.close_path()
+            cr.fill()
         # axis directions, bottom left
         cr.set_source_rgb(0.6, 0.6, 0.6)
         cr.set_line_width(1.5)
