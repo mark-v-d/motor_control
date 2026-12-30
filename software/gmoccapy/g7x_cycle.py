@@ -33,6 +33,7 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Gdk, GLib
 
 import hal
+import hal_glib
 import linuxcnc
 
 try:
@@ -871,13 +872,6 @@ CSS = b"""
 #g7x_cycle entry { font-size: 14pt; font-family: monospace; }
 #g7x_cycle button.event { min-height: 44px; }
 #g7x_cycle button.event label { font-size: 13pt; font-weight: bold; }
-#g7x_cycle button.go { background-color: #2e8b2e; min-height: 60px; }
-#g7x_cycle button.go:disabled { background-color: #2a3a2a; }
-#g7x_cycle button.stop { background-color: #b02020; min-height: 60px; }
-#g7x_cycle button.load { background-color: #2a5f9e; min-height: 60px; }
-#g7x_cycle button.load:disabled { background-color: #2a3240; }
-#g7x_cycle button.go label, #g7x_cycle button.stop label,
-#g7x_cycle button.load label { font-size: 20pt; font-weight: bold; }
 #g7x_cycle .teach { font-size: 11pt; }
 """
 
@@ -967,6 +961,15 @@ class G7xCyclePanel:
         # this panel in view, LOAD shows the normal interface
         self.keep_user_tab = halcomp.newpin("keep-user-tab", hal.Type.BOOL, hal.Dir.OUT)
         self._keep_job = None
+        # LOAD / GO / STOP are buttons in gmoccapy's bottom button bar
+        # (gmoccapy_user.py), so the hardware buttons below the screen work
+        # for them: it pulses these pins, and greys LOAD and GO out while
+        # ready is false
+        self.ready = halcomp.newpin("ready", hal.Type.BOOL, hal.Dir.OUT)
+        for name, handler in (("load", self._on_load), ("go", self._on_go),
+                              ("stop", self._on_stop)):
+            pin = halcomp.newpin(name, hal.Type.BOOL, hal.Dir.IN)
+            hal_glib.GPin(pin).connect("value_changed", self._on_cmd_pin, handler)
 
         # Follow the machine's tool side, like gmoccapy's lathe preview:
         # front tool (view y): X+ down, back tool (view y2): X+ up; Z+ right.
@@ -1107,29 +1110,11 @@ class G7xCyclePanel:
         self.gcode.set_selectable(True)
         right.pack_start(self.gcode, False, False, 0)
 
-        # bottom of the right column: status, then LOAD / GO / STOP
+        # bottom of the right column: status; LOAD / GO / STOP are in
+        # gmoccapy's button bar
         self.status = self._label("", "status")
         self.status.set_line_wrap(True)
         right.pack_start(self.status, False, False, 0)
-        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
-                         homogeneous=True)
-        self.btn_go = Gtk.Button(label="GO")
-        self.btn_go.get_style_context().add_class("go")
-        self.btn_go.set_size_request(160, -1)
-        self.btn_go.connect("clicked", self._on_go)
-        btn_stop = Gtk.Button(label="STOP")
-        btn_stop.get_style_context().add_class("stop")
-        btn_stop.set_size_request(160, -1)
-        btn_stop.connect("clicked", self._on_stop)
-        # LOAD: the cycle is loaded in AUTO mode, cycle start runs it
-        self.btn_load = Gtk.Button(label="LOAD")
-        self.btn_load.get_style_context().add_class("load")
-        self.btn_load.set_size_request(160, -1)
-        self.btn_load.connect("clicked", self._on_load)
-        bottom.pack_start(self.btn_load, True, True, 0)
-        bottom.pack_start(self.btn_go, True, True, 0)
-        bottom.pack_start(btn_stop, True, True, 0)
-        right.pack_start(bottom, False, False, 0)
 
     def _on_event_toggled(self, button, ev):
         if button.get_active() and ev != self.event:
@@ -1410,9 +1395,8 @@ class G7xCyclePanel:
             self.sketch.queue_draw()
         if self.pending:
             self._start_pending()
-        self.btn_go.set_sensitive(not running and not self.pending and not self.switching
-                                  and self._ready() is None)
-        self.btn_load.set_sensitive(self.btn_go.get_sensitive())
+        self.ready.set(not running and not self.pending and not self.switching
+                       and self._ready() is None)
         return True
 
     def _state_text(self):
@@ -1437,6 +1421,15 @@ class G7xCyclePanel:
             return "A program is running"
         return None
 
+    def _on_cmd_pin(self, pin, handler):
+        """A button of gmoccapy's bar was pressed: its pin went true."""
+        if not pin.get():
+            return
+        if handler != self._on_stop and not self.ready.get():
+            return
+        handler(None)
+
+    # LOAD: the cycle is loaded in AUTO mode, cycle start runs it
     def _on_load(self, button):
         self._on_go(button, start=False)
 
