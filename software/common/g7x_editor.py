@@ -603,6 +603,10 @@ def reverse_rows(rows):
     return out
 
 
+# the cycle settings of a new profile, and of a profile file without them
+DEFAULT_CUT = dict(cycle=71, d="0.2", i="1", e="", f="0.2", ff="0.08",
+                   s="800", css="0", comp=0)
+
 WCS = ["54", "55", "56", "57", "58", "59", "59.1", "59.2", "59.3"]
 
 
@@ -819,8 +823,7 @@ class G7xEditorPanel:
 
     def _load_state(self):
         state = dict(q=self._free_q(), name="", rows=self._default_rows(),
-                     check=dict(cycle=71, d="0.2", i="1", e="", f="0.2", ff="0.08",
-                                s="800", css="0", comp=0))
+                     check=dict(DEFAULT_CUT))
         try:
             with open(STORE) as f:
                 saved = json.load(f)

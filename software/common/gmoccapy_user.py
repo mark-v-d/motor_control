@@ -39,6 +39,9 @@ self.widgets.hal_status.connect("mode-manual", _g7x_keep_user_tab)
 #    buttons, pins
 #    g7x_editor.load / add / insert / remove / up / down / reverse; LOAD
 #    follows g7x_editor.ready.
+#  - G7x_program: LOAD (slot 0) and from slot 2 the step buttons, pins
+#    g7x_program.load / add / insert / remove / up / down / copy; LOAD
+#    follows g7x_program.ready.
 from gi.repository import Gtk as _g7x_Gtk, GLib as _g7x_GLib
 
 
@@ -83,6 +86,10 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
                  [("LOAD", "load"), None, ("ADD", "add"), ("INSERT", "insert"),
                   ("REMOVE", "remove"), ("▲ UP", "up"), ("▼ DOWN", "down"),
                   ("REVERSE", "reverse")])
+    program = bar("G7x_program", "g7x_program",
+                  [("LOAD", "load"), None, ("ADD", "add"), ("INSERT", "insert"),
+                   ("REMOVE", "remove"), ("▲ UP", "up"), ("▼ DOWN", "down"),
+                   ("COPY", "copy")])
 
     def tab_in_view():
         """The label of the user tab in view, or None."""
@@ -126,6 +133,7 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
         cycle["load"].set_sensitive(r)
         cycle["go"].set_sensitive(r)
         editor["load"].set_sensitive(ready("g7x_editor.ready"))
+        program["load"].set_sensitive(ready("g7x_program.ready"))
         return True
 
     gui.widgets.tbtn_user_tabs.connect("toggled", sync)
