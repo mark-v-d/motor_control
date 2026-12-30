@@ -953,6 +953,10 @@ class G7xCyclePanel:
         self.pending = None     # (program, time loaded, title) waiting to start
         self.switching = False  # going through MANUAL on the way to AUTO
         self.stops = 0          # STOP presses, to cancel a scheduled load
+        # a cycle of GO, or a STOP: back to MANUAL once the interpreter is
+        # idle, so the user can jog.  (time started, seen it running,
+        # title of the cycle or None after STOP)
+        self.to_manual = None
         # gmoccapy polls the status every [DISPLAY]CYCLE_TIME; give it a few
         # polls to see the new program and plot it before the cycle starts
         self.load_delay = max(0.5, 3 * self._display_cycle_time())
@@ -1395,6 +1399,8 @@ class G7xCyclePanel:
             self.sketch.queue_draw()
         if self.pending:
             self._start_pending()
+        if self.to_manual:
+            self._check_to_manual()
         self.ready.set(not running and not self.pending and not self.switching
                        and self._ready() is None)
         return True
@@ -1535,12 +1541,33 @@ class G7xCyclePanel:
             self.status.set_text("Not started: %s" % (err or "the machine is not ready"))
             return
         self.cmd.auto(linuxcnc.AUTO_RUN, 0)
+        self.to_manual = (time.monotonic(), False, title)
         self.status.set_text("%s started" % title)
+
+    def _check_to_manual(self):
+        """Switch to MANUAL when the cycle of GO has finished or STOP has
+        stopped it, keeping this panel in view, so the user can jog."""
+        t0, seen, title = self.to_manual
+        s = self.stat
+        if s.interp_state != linuxcnc.INTERP_IDLE:
+            self.to_manual = (t0, True, title)
+            return
+        # the interpreter may not have left IDLE yet just after AUTO_RUN
+        if not seen and time.monotonic() - t0 < 2:
+            return
+        self.to_manual = None
+        if title:
+            self.status.set_text("%s finished" % title)
+        if s.task_mode == linuxcnc.MODE_MANUAL or s.task_state != linuxcnc.STATE_ON:
+            return
+        self._set_keep_user_tab(True)
+        self.cmd.mode(linuxcnc.MODE_MANUAL)
 
     def _on_stop(self, button):
         self.pending = None
         self.stops += 1
         self.cmd.abort()
+        self.to_manual = (time.monotonic(), True, None)
         self.status.set_text("Stopped")
 
     # ------------------------------------------------------------------
