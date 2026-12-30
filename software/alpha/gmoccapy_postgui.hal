@@ -56,6 +56,7 @@ net h9 input.0.key-284 => gmoccapy.h-button.button-9
 net estop-led halui.estop.is-activated input.0.led-kana
 net on-led halui.machine.is-on input.0.led-numl
 net led-setup gmoccapy.mode_setup => input.0.led-capsl
+net led-user gmoccapy.mode_user => input.0.led-suspend
 net led-manual halui.mode.is-manual => input.0.led-compose
 net led-mdi halui.mode.is-mdi => input.0.led-misc
 net led-auto halui.mode.is-auto =>  input.0.led-scrolll

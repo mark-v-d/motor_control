@@ -34,7 +34,7 @@ height = 750
 use_toolmeasurement = False
 gtk_theme = Adwaita-dark
 icon_theme = material
-gcode_theme = classic
+gcode_theme = oblivion
 audio_enabled = True
 audio_alert = /usr/share/sounds/freedesktop/stereo/dialog-warning.oga
 audio_error = /usr/share/sounds/freedesktop/stereo/dialog-error.oga
@@ -92,5 +92,5 @@ iconview_sortorder = 0
 iconview_sortbydate = 1
 iconview_folderfirst = 0
 sort_by_date = False
-hide_startup_messsage = 0
+hide_startup_messsage = 2
 
