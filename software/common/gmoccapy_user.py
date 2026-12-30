@@ -228,3 +228,144 @@ def _screensaver_setup(gui=self, hal=_g7x_hal, GLib=_g7x_GLib, os=_ss_os,
 
 
 _screensaver_setup()
+
+
+# Lathe tool editor: an "ISO" button next to the calculator button fills
+# the selected tool's D (2 x nose radius), I, J and Q from an ISO 5608
+# holder or ISO 6261 boring bar code, optionally followed by an ISO 1832
+# insert code (iso_tool.py, iso_tool_dialog.py, next to this file).  The
+# code and the toolpost position ("@P<n>") go into the tool comment.
+import os as _iso_os
+import sys as _iso_sys
+
+
+def _iso_setup(gui=self, os=_iso_os, sys=_iso_sys, Gtk=_g7x_Gtk):
+    if not gui.lathe_mode or hasattr(gui, "on_btn_iso_tool_code_clicked"):
+        return          # no lathe, or a gmoccapy with its own ISO button
+    here = os.path.dirname(os.path.abspath(os.path.expanduser(
+        gui.get_ini_info.get_user_command_file())))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import iso_tool
+    import iso_tool_dialog
+
+    def clicked(widget):
+        tooledit = gui.widgets.tooledit1
+        model, treeiter = tooledit.view1.get_selection().get_selected()
+        if treeiter is None:
+            gui.dialogs.warning_dialog(gui, _("No tool selected"),
+                                       _("Select the tool to fill in first."))
+            return
+        # the view shows a filtered model; write to the underlying list store
+        if isinstance(model, Gtk.TreeModelFilter):
+            treeiter = model.convert_iter_to_child_iter(treeiter)
+            model = model.get_model()
+        row = model.get_path(treeiter).get_indices()[0]
+        tool = model[row][1]
+        comment = model[row][16]
+        orientation = model[row][15]
+        if comment.strip() == "comment":
+            comment = ""
+
+        result = iso_tool_dialog.iso_tool_dialog(
+            gui.widgets.window1, iso_tool, tool, comment, orientation,
+            gui.backtool_lathe)
+        if result is None:
+            return
+        if result["diameter"] is not None:
+            tooledit.validate_input(row, str(result["diameter"]), 12)
+        tooledit.validate_input(row, str(result["front"]), 13)
+        tooledit.validate_input(row, str(result["back"]), 14)
+        tooledit.validate_input(row, str(result["orientation"]), 15)
+        # the comment keeps the code and the toolpost position ("@P<n>")
+        tooledit.validate_input(row, result["code"], 16)
+        tooledit.edited = True
+
+    calculator = gui.widgets.tooledit1.btn_calculator
+    box = calculator.get_parent()
+    button = Gtk.Button.new_with_label("ISO")
+    button.set_size_request(56, 56)
+    button.set_tooltip_text(_("Fill diameter, angles and orientation of the selected tool from an ISO tool code"))
+    button.connect("clicked", clicked)
+    button.show_all()
+    box.pack_start(button, False, False, 0)
+    # right after the calculator button, as in the gmoccapy patch
+    box.reorder_child(button, box.get_children().index(calculator) + 1)
+
+
+_iso_setup()
+
+
+# Tool editor: save the tool table the way LinuxCNC itself writes it
+# (tooldata_format_toolline: "T1   P1   D+0.400000 X+52.532100 ... ;comment"),
+# leaving out the zero values, instead of the editor's "Y0.0 A0.0 B0.0 ...".
+# Replaces the editor's save(); gmoccapy's Save button calls
+# tooledit1.save(None).  Checks, the .bak copy and the reload into LinuxCNC
+# are as in the editor's own save().
+def _tooltable_setup(gui=self):
+    import os
+    import shutil
+    import linuxcnc
+
+    tooledit = gui.widgets.tooledit1
+    # columns of the editor's model: 1 T, 2 P, 3-11 X Y Z A B C U V W,
+    # 12 D, 13 I, 14 J, 15 Q, 16 comment; LinuxCNC writes D first
+    floats = [(12, "D"), (3, "X"), (4, "Y"), (5, "Z"), (6, "A"), (7, "B"),
+              (8, "C"), (9, "U"), (10, "V"), (11, "W"), (13, "I"), (14, "J")]
+
+    def warn(msg):
+        header = _("Tool table, value error:")
+        if tooledit.ext_dialog is not None:
+            tooledit.ext_dialog(msg, header)
+        else:
+            tooledit.warning_dialog(header + msg)
+
+    def line(values):
+        text = "T%-3d P%-3d" % (values[1], values[2])
+        for col, letter in floats:
+            value = float(str(values[col]).strip())
+            if value:
+                text += " %s%+f" % (letter, value)
+        if values[15]:
+            text += " Q%d" % values[15]
+        comment = str(values[16]).strip()
+        if comment:
+            text += " ;" + comment
+        return text
+
+    def save(widget=None):
+        if tooledit.toolfile is None:
+            return
+        # commit the text when click on save while in edit mode
+        tooledit.commit_active_edit()
+        rows = [list(row) for row in tooledit.model]
+        tool_nbrs = []
+        lines = []
+        for number, values in enumerate(rows, 1):
+            if values[1] in tool_nbrs:
+                return warn(f"\nDuplicate tool number '{values[1]}'")
+            if values[15] not in range(10):
+                return warn(f"\nError in tool table line {number} in column orientation.\nValid range is 0 ~ 9.")
+            tool_nbrs.append(values[1])
+            try:
+                lines.append(line(values))
+            except ValueError:
+                return warn(f"\nError in tool table line {number}: not a number.")
+
+        shutil.copy(tooledit.toolfile, tooledit.toolfile + ".bak")
+        with open(tooledit.toolfile, "w") as f:
+            for text in lines:
+                print(text, file=f)
+            # make sure LinuxCNC reads the new table, not a cached one
+            f.flush()
+            os.fsync(f.fileno())
+        # tell linuxcnc we changed the tool table entries
+        try:
+            linuxcnc.command().load_tool_table()
+        except Exception:
+            print(_("Reloading tooltable into linuxcnc failed"))
+
+    tooledit.save = save
+
+
+_tooltable_setup()
