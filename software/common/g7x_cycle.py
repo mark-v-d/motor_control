@@ -17,7 +17,7 @@ clearances are per side (radius).  Feeds are mm/rev, except Go To (mm/min).
 Load it in the INI file:
     EMBED_TAB_NAME = G7x_cycle
     EMBED_TAB_LOCATION = ntb_user_tabs
-    EMBED_TAB_COMMAND = gladevcp -x {XID} -u g7x_cycle.py g7x_cycle.glade
+    EMBED_TAB_COMMAND = gladevcp -x {XID} -u ../common/g7x_cycle.py ../common/g7x_cycle.glade
 """
 
 import json
