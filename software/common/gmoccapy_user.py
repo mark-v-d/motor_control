@@ -109,3 +109,122 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
 
 
 _g7x_setup()
+
+
+# LEDs in the vertical keys: gmoccapy.mode_setup is high while the settings
+# page is shown, gmoccapy.mode_user while the user tabs are shown.  gmoccapy
+# is already ready when this file runs, so the pins are added between
+# unready() and ready().  POSTGUI_HALFILE runs after this file, so it can
+# net them.  A gmoccapy that makes the pins itself is left alone.
+def _led_setup(gui=self, hal=_g7x_hal):
+    try:
+        hal.get_value("gmoccapy.mode_setup")
+        return          # this gmoccapy has the pins already
+    except Exception:
+        pass
+    comp = gui.halcomp
+    comp.unready()
+    comp.newpin("mode_setup", hal.Type.BOOL, hal.Dir.OUT)
+    comp.newpin("mode_user", hal.Type.BOOL, hal.Dir.OUT)
+    comp.ready()
+
+    # read the button, not the signal: when access to the settings is
+    # refused, gmoccapy turns the button off again inside its handler
+    def setup(widget):
+        comp["mode_setup"] = gui.widgets.tbtn_setup.get_active()
+
+    def user(widget):
+        comp["mode_user"] = gui.widgets.tbtn_user_tabs.get_active()
+
+    gui.widgets.tbtn_setup.connect_after("toggled", setup)
+    gui.widgets.tbtn_user_tabs.connect_after("toggled", user)
+    setup(None)
+    user(None)
+
+
+_led_setup()
+
+
+# Keep the screen from blanking while a program runs or while the buttons
+# of the panel (hal_input, pins input.N.key-* / btn-*) are used: X does not
+# see either as activity.  The screensaver timers are reset with
+# "xset s reset" and "xdg-screensaver reset", at most every 30 s; no fake
+# key or pointer events are sent, as these could disturb shift-jog.
+import os as _ss_os
+import shutil as _ss_shutil
+import subprocess as _ss_subprocess
+import time as _ss_time
+
+
+def _screensaver_setup(gui=self, hal=_g7x_hal, GLib=_g7x_GLib, os=_ss_os,
+                       shutil=_ss_shutil, subprocess=_ss_subprocess,
+                       time=_ss_time):
+    interval = 30.0
+    cmds = []
+    if shutil.which("xset") and os.environ.get("DISPLAY"):
+        cmds.append(["xset", "s", "reset"])
+    if shutil.which("xdg-screensaver"):
+        cmds.append(["xdg-screensaver", "reset"])
+    if not cmds:
+        return
+    state = {"last": -interval, "children": [], "pins": None,
+             "values": {}, "scan": 0.0}
+
+    def poke():
+        now = time.monotonic()
+        if now - state["last"] < interval:
+            return
+        state["last"] = now
+        # reap the previous poke's children, so no zombies are left behind
+        state["children"] = [p for p in state["children"] if p.poll() is None]
+        for cmd in cmds:
+            try:
+                state["children"].append(subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, close_fds=True))
+            except OSError:
+                pass
+
+    def input_pins():
+        names = []
+        for p in hal.get_info_pins():
+            name = p["NAME"]
+            parts = name.split(".")
+            if (len(parts) == 3 and parts[0] == "input"
+                    and parts[2].startswith(("key-", "btn-"))
+                    and not parts[2].endswith("-not")
+                    and p["TYPE"] == hal.Type.BOOL
+                    and p["DIRECTION"] == hal.Dir.OUT):
+                names.append(name)
+        return names
+
+    def buttons():
+        # find the hal_input pins; look again now and then while there are none
+        now = time.monotonic()
+        if not state["pins"] and now - state["scan"] > 5.0:
+            state["scan"] = now
+            state["pins"] = input_pins()
+        changed = False
+        for name in state["pins"] or ():
+            try:
+                value = hal.get_value(name)
+            except Exception:
+                state["pins"] = None        # hal_input went away
+                break
+            if state["values"].get(name, value) != value:
+                changed = True
+            state["values"][name] = value
+        if changed:
+            poke()
+        return True
+
+    def running():
+        if gui.GSTAT.is_interp_running():
+            poke()
+        return True
+
+    GLib.timeout_add(100, buttons)
+    GLib.timeout_add(1000, running)
+
+
+_screensaver_setup()
