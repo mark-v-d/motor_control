@@ -408,3 +408,98 @@ def _tooltable_setup(gui=self):
 
 
 _tooltable_setup()
+
+
+# G-code editor: a vi mode (gmoccapy_vi.py, next to this file), switched
+# on and off with the VI button next to the search boxes; the choice is kept
+# in the preference file.  While it is on and the editor has the focus, keys
+# go to vi first, before gmoccapy's own shortcuts (which turn Escape into an
+# abort and eat "$"); F-keys (F1 E-stop) stay gmoccapy's.  :w is the Save
+# button (Save as for a new file), :q the Back button.
+def _vi_setup(gui=self, os=_iso_os, sys=_iso_sys, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
+    from gi.repository import Gdk
+    here = os.path.dirname(os.path.abspath(os.path.expanduser(
+        gui.get_ini_info.get_user_command_file())))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import gmoccapy_vi
+    w = gui.widgets
+    view = w.gcode_view
+    EDIT_PAGE = 6               # gmoccapy's _BB_EDIT
+
+    def editing():
+        return w.ntb_button.get_current_page() == EDIT_PAGE and view.get_editable()
+
+    def save():
+        if w.btn_save.get_sensitive():
+            w.btn_save.clicked()
+            gui.file_changed = False
+            return True
+        w.btn_save_as.clicked()
+        return None
+
+    def quit(force):
+        if force:
+            gui.file_changed = False
+        w.btn_back_edit.clicked()
+
+    vi = gmoccapy_vi.ViMode(view, save=save, quit=quit,
+                            modified=lambda: gui.file_changed)
+    gui.vi_mode = vi
+    box = view.get_parent().get_parent()        # vbox_gcode
+    box.pack_start(vi.bar, False, False, 0)
+    vi.bar.set_no_show_all(True)
+    vi.bar.hide()
+
+    def show():
+        on = vi.enabled and editing()
+        vi.bar.set_visible(on)
+        if on:
+            for child in vi.bar.get_children():
+                if child is not vi.entry:
+                    child.show()
+        view.set_overwrite(on and vi.mode != gmoccapy_vi.INSERT)
+
+    def on_event(widget, event):
+        if event.type not in (Gdk.EventType.KEY_PRESS, Gdk.EventType.KEY_RELEASE):
+            return False
+        if not (vi.enabled and editing() and (view.is_focus() or vi.entry.is_focus())):
+            return False
+        if event.type == Gdk.EventType.KEY_RELEASE:
+            # gmoccapy aborts on an Escape release too
+            name = Gdk.keyval_name(event.keyval) or ""
+            return name in ("Escape", "dollar")
+        return vi.on_key(event)
+
+    w.window1.connect("event", on_event)
+
+    def toggled(button):
+        vi.set_enabled(button.get_active())
+        gui.prefs.putpref("vi_mode", button.get_active())
+        show()
+        if editing():
+            view.grab_focus()
+
+    def page_switched(notebook, page, num):
+        # after the switch (connect_after): gmoccapy's own handler has made
+        # the editor read-only again when leaving it
+        if num == EDIT_PAGE:
+            vi.reset()
+        show()
+
+    button = Gtk.ToggleButton.new_with_label("VI")
+    button.set_tooltip_text("vi keys in the editor: Esc for normal mode, i to type, "
+                            ":w save, :q back")
+    button.set_size_request(56, -1)
+    button.connect("toggled", toggled)
+    w.grid_search.attach(button, 9, 0, 1, 2)
+    button.show()
+    w.ntb_button.connect_after("switch-page", page_switched)
+    # entering the editor, gmoccapy switches the page before it makes the
+    # text editable
+    view.connect("notify::editable", lambda *_a: show())
+    button.set_active(bool(gui.prefs.getpref("vi_mode", False, bool)))
+    show()
+
+
+_vi_setup()
