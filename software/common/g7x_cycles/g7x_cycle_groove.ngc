@@ -1,7 +1,9 @@
 ; GROOVE: plunge a groove, stepping over its width.
 ; Z is the side of the groove nearest the chuck-free end (the face side);
 ; the groove extends WIDTH towards the chuck.  The tool is assumed to be
-; touched off on its face-side edge.
+; touched off on its face-side edge, except with orientation 6 or 8 (#5413
+; of the loaded tool): then its controlled point is in the middle of its
+; width.
 ;   #1 X begin diameter (stock)   #2 X end diameter (bottom of groove)
 ;   #3 Z of the groove's face-side edge   #4 groove width  #5 tool width
 ;   #6 peck depth (radius, 0 = no pecking)  #7 feed mm/rev
@@ -16,12 +18,17 @@ o10 if [#<xe> GT #<xs>]
   #<dir> = 1
 o10 endif
 #<xapp> = [#<xs> - #<dir> * #10]
-#<zlast> = [#3 - #4 + #5]
+; Z of the controlled point in the first plunge, the face-side edge at #3
+#<z0> = #3
+o12 if [[#5413 EQ 6] OR [#5413 EQ 8]]
+  #<z0> = [#3 - #5 / 2]
+o12 endif
+#<zlast> = [#<z0> - #4 + #5]
 #<step> = [#5 * 0.8]
 o11 if [#<dir> LT 0]
   G0 X#<xapp>
 o11 endif
-#<z> = #3
+#<z> = #<z0>
 #<done> = 0
 o20 while [#<done> EQ 0]
   o21 if [#<z> LE [#<zlast> + 0.0001]]

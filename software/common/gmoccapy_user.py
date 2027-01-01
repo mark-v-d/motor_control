@@ -34,7 +34,8 @@ self.widgets.hal_status.connect("mode-manual", _g7x_keep_user_tab)
 # while its user tab is in view; its buttons pulse the panel's pins.
 #  - G7x_cycle: LOAD / GO / STOP pulse g7x_cycle.load / go / stop; LOAD and
 #    GO follow g7x_cycle.ready.  The slots match the AUTO bar: LOAD 0,
-#    GO 2 (run), STOP 3.
+#    GO 2 (run), STOP 3.  TOUCH Z0 (slot 9, g7x_cycle.touch-z) is shown
+#    only while g7x_cycle.touch-z-ok is true: DRILL with a drill loaded.
 #  - G7x_editor: LOAD (slot 0, as in G7x_cycle) and from slot 2 the row
 #    buttons, pins
 #    g7x_editor.load / add / insert / remove / up / down / reverse; LOAD
@@ -81,7 +82,8 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
         return buttons
 
     cycle = bar("G7x_cycle", "g7x_cycle",
-                [("LOAD", "load"), None, ("GO", "go"), ("STOP", "stop")])
+                [("LOAD", "load"), None, ("GO", "go"), ("STOP", "stop"),
+                 None, None, None, None, None, ("TOUCH Z0", "touch-z")])
     editor = bar("G7x_editor", "g7x_editor",
                  [("LOAD", "load"), None, ("ADD", "add"), ("INSERT", "insert"),
                   ("REMOVE", "remove"), ("▲ UP", "up"), ("▼ DOWN", "down"),
@@ -132,6 +134,10 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
         r = ready("g7x_cycle.ready")
         cycle["load"].set_sensitive(r)
         cycle["go"].set_sensitive(r)
+        # hidden, not removed, so the other buttons keep their slots
+        touch = ready("g7x_cycle.touch-z-ok")
+        cycle["touch-z"].set_opacity(1.0 if touch else 0.0)
+        cycle["touch-z"].set_sensitive(touch)
         editor["load"].set_sensitive(ready("g7x_editor.ready"))
         program["load"].set_sensitive(ready("g7x_program.ready"))
         return True

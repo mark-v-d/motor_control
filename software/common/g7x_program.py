@@ -1188,8 +1188,6 @@ class G7xProgramPanel:
             state = "changed, not saved"
         self.l_file.set_text("%s: %s" % (where, state))
         self.l_file.set_tooltip_text(where)
-        # the whole program in the tooltip of the sketch
-        self.sketch.set_tooltip_text(text if text is not None else err)
         self.check_error = err
         if not (self.armed and self.status.get_text()):
             self.status.set_text(err or "")

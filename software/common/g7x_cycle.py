@@ -311,6 +311,39 @@ def check_sub(event, v):
             raise ValueError("Threading needs an RPM")
 
 
+# The boxes that take ANG[a] (as in G7x_editor): event -> the keys
+ANG_KEYS = {"taper": ("xe", "ze")}
+
+
+def taper_ang(key, text, v):
+    """The value of X END or Z END of TAPER typed with ANG[a]: the taper
+    runs at a degrees to the centre line from BEGIN, towards it (a < 0)
+    or away from it (a > 0).  In X END ANG gives the Ø that goes with
+    Z END; in Z END the Z (towards the chuck) that goes with X END.
+    The box may hold an NGC expression around it.  Raises ValueError."""
+    import g7x_editor       # here: it imports this module
+    if key == "xe":
+        dz = abs(v["ze"] - v["zb"])
+        if dz == 0:
+            raise ValueError("ANG in X END needs a Z END other than Z BEGIN")
+
+        def ang(a):
+            return v["xb"] + 2 * dz * math.tan(math.radians(a))
+    else:
+        dr = (v["xe"] - v["xb"]) / 2
+        if dr == 0:
+            raise ValueError("ANG in Z END needs an X END other than X BEGIN")
+
+        def ang(a):
+            if a == 0 or (a > 0) != (dr > 0):
+                raise ValueError("ANG[%s] %s the centre line, X %s it"
+                                 % (_n(a), "never reaches" if a == 0 else
+                                    "moves away from" if a > 0 else "moves to",
+                                    "moves away from" if dr > 0 else "moves to"))
+            return v["zb"] - abs(dr) / math.tan(math.radians(abs(a)))
+    return g7x_editor.ngc_value(text, ang)[0]
+
+
 def tool_check(tool):
     """The only check in a written cycle: it was made for tool T<tool>."""
     return ["o900 if [#5400 NE %d]" % tool,
@@ -451,6 +484,25 @@ def _g7x_program(cycle, profile, xs, zs, v, comp, approach, retract, nose_factor
     return lines, summary
 
 
+def clip_to_stock(stock, x1, z1, x2, z2):
+    """A straight taper from (x1, z1) to (x2, z2), Ø, cut off where it
+    leaves the stock: a part outside the stock Ø (above it when turning,
+    inside it when boring) is air, and running the profile back to the
+    stock Ø from there would cut back into the material.  Turning when an
+    end lies below the stock Ø, as _contour decides.  Returns the ends,
+    in the same order."""
+    side = -1 if min(x1, x2) < stock - 1e-6 else 1
+    def outside(x):
+        return -side * (x - stock) > 1e-6     # above the stock turning, inside it boring
+    if x1 == x2 or not (outside(x1) or outside(x2)) or (outside(x1) and outside(x2)):
+        return x1, z1, x2, z2
+    t = (stock - x1) / (x2 - x1)
+    zc = z1 + t * (z2 - z1)
+    if outside(x2):
+        return x1, z1, stock, zc
+    return stock, zc, x2, z2
+
+
 def _contour(event, v):
     """The contour of TURN, TAPER and ARC, run towards the chuck.
     Returns a dict: stock, x1, z1 (tailstock end), x2, z2 (chuck end),
@@ -463,6 +515,8 @@ def _contour(event, v):
     else:
         stock, x1, z1, x2, z2 = v["stock"], v["xb"], v["zb"], v["xe"], v["ze"]
         arc = (v["r"], 2 if v["dir"] == 0 else 3) if event == "arc" else None
+        if not arc:
+            x1, z1, x2, z2 = clip_to_stock(stock, x1, z1, x2, z2)
     if z1 == z2:
         raise ValueError("Z BEGIN and Z END are equal: use FACE")
     if z2 > z1:
@@ -489,6 +543,11 @@ def _contour(event, v):
         side = 1                       # boring: the contour is outside the stock
     else:
         raise ValueError("The contour does not cut into the stock Ø")
+    if arc and -side * (x2 - stock) > 1e-6:
+        # its chuck end outside the stock: the shoulder from there back to
+        # the stock Ø would cut into the material
+        raise ValueError("The arc ends outside the stock Ø: let it end on the stock Ø "
+                         "or within it")
     zdir = -1
     # How far must the tip stay off the contour so that the nose does not
     # cut into it?  The nose centre lies at (-zdir, -side) * r from the tip
@@ -747,6 +806,9 @@ EVENTS = {
              "A contour outside the stock Ø makes it a bore.  The cycle cuts towards\n"
              "the chuck: on the tailstock side of the contour the part must be at\n"
              "the Ø of that end or smaller (larger for a bore).\n"
+             "X END or Z END can be ANG[a]: a degrees to the centre line from BEGIN,\n"
+             "towards it (a < 0) or away (a > 0); in Z END towards the chuck.\n"
+             "A taper that leaves the stock Ø ends there.\n"
              "D is left across the passes (on Ø with G71, on faces with G72),\n"
              "E on the walls the passes run into; empty E leaves D there too.\n"
              "Nose radius comp (finish pass) uses R and Q of the loaded tool.",
@@ -822,7 +884,10 @@ EVENTS = {
               "rpm", "clr", "angle", "degr"]),
     "drill": dict(
         title="DRILL", sub="g7x_cycle_drill",
-        help="Drill on the centre line.  Peck 0 = drill in one go.",
+        help="Drill on the centre line.  Peck 0 = drill in one go.\n"
+             "With a tool of orientation 7 loaded, TOUCH Z0 in the bar below\n"
+             "sets its Z offset so that the tip is at Z0 where it is now\n"
+             "(touch the face with it first).",
         fields=[
             ("zb", "Z BEGIN  face", ZPOS, 0.0),
             ("ze", "Z END  depth", ZPOS, -20.0),
@@ -836,7 +901,8 @@ EVENTS = {
     "groove": dict(
         title="GROOVE", sub="g7x_cycle_groove",
         help="Plunge a groove WIDTH wide, from Z towards the chuck.\n"
-             "The tool is touched off on its face-side edge.\n"
+             "The tool is touched off on its face-side edge, or in the middle\n"
+             "of its width with orientation 6 or 8.\n"
              "X END > X BEGIN makes it an internal groove.",
         fields=[
             ("xb", "X BEGIN  Ø stock", XPOS, 40.0),
@@ -970,8 +1036,12 @@ class G7xCyclePanel:
         # for them: it pulses these pins, and greys LOAD and GO out while
         # ready is false
         self.ready = halcomp.newpin("ready", hal.Type.BOOL, hal.Dir.OUT)
+        # TOUCH Z0 of DRILL, in the bar too: shown while touch-z-ok is true
+        # (DRILL, a tool of orientation 7 loaded, the machine ready)
+        self.touch_z_ok = halcomp.newpin("touch-z-ok", hal.Type.BOOL, hal.Dir.OUT)
+        self.touch_armed = None    # time of the first press of TOUCH Z0
         for name, handler in (("load", self._on_load), ("go", self._on_go),
-                              ("stop", self._on_stop)):
+                              ("stop", self._on_stop), ("touch-z", self._on_touch_z)):
             pin = halcomp.newpin(name, hal.Type.BOOL, hal.Dir.IN)
             hal_glib.GPin(pin).connect("value_changed", self._on_cmd_pin, handler)
 
@@ -1194,14 +1264,20 @@ class G7xCyclePanel:
     def _fmt(v):
         if v is None:
             return ""
+        if isinstance(v, str):
+            return v        # a box typed with ANG
         return ("%.6f" % float(v)).rstrip("0").rstrip(".")
 
     # ------------------------------------------------------------------
     # values
     def _read(self):
-        """Read all prompts of the current event. Returns (dict, error)."""
+        """Read all prompts of the current event. Returns (dict, error).
+        self.typed gets the boxes typed with ANG, as typed."""
         vals = {}
+        self.typed = {}
+        prompts = {}
         for key, prompt, kind, _d in EVENTS[self.event]["fields"]:
+            prompts[key] = prompt.strip()
             w = self.widgets[key]
             if isinstance(kind, list):
                 vals[key] = w.get_active()
@@ -1211,10 +1287,21 @@ class G7xCyclePanel:
                 vals[key] = None
             else:
                 text = w.get_text().strip().replace(",", ".")
+                if key in ANG_KEYS.get(self.event, ()) and "ANG" in text.upper():
+                    self.typed[key] = w.get_text().strip()
+                    continue        # worked out when the other boxes are known
                 try:
                     vals[key] = float(text)
                 except ValueError:
                     return vals, "%s: '%s' is not a number" % (prompt.strip(), text)
+        if len(self.typed) > 1:
+            return vals, "ANG in %s: give the other one" % " and in ".join(
+                prompts[k] for k in self.typed)
+        for key, text in self.typed.items():
+            try:
+                vals[key] = taper_ang(key, text, vals)
+            except ValueError as e:
+                return vals, "%s: %s" % (prompts[key], e)
         if "size" in vals:
             # an unknown size would leave the prompts of the previous size
             _spec, err = thread_spec(vals["size"])
@@ -1232,6 +1319,8 @@ class G7xCyclePanel:
             self.gcode.set_text("")
         else:
             self.values[self.event].update(vals)
+            # an ANG box is kept as typed
+            self.values[self.event].update(self.typed)
             self.status.set_text("")
             try:
                 self.gcode.set_text(self._program(vals)[1])
@@ -1401,6 +1490,9 @@ class G7xCyclePanel:
             self._start_pending()
         if self.to_manual:
             self._check_to_manual()
+        self.touch_z_ok.set(self.event == "drill" and self._drill_tool() is not None
+                            and not running and not self.pending and not self.switching
+                            and self._ready() is None)
         self.ready.set(not running and not self.pending and not self.switching
                        and self._ready() is None)
         return True
@@ -1431,9 +1523,48 @@ class G7xCyclePanel:
         """A button of gmoccapy's bar was pressed: its pin went true."""
         if not pin.get():
             return
-        if handler != self._on_stop and not self.ready.get():
+        if handler == self._on_touch_z:
+            if not self.touch_z_ok.get():
+                return
+        elif handler != self._on_stop and not self.ready.get():
             return
         handler(None)
+
+    def _drill_tool(self):
+        """The number of the loaded tool if it is a drill (orientation 7),
+        else None."""
+        t = getattr(self.stat, "loaded_tool", None)
+        if t is None or t.id <= 0 or t.id != self.stat.tool_in_spindle or t.orientation != 7:
+            return None
+        return t.id
+
+    # TOUCH Z0: the Z offset of the loaded drill such that its tip is at Z0
+    # in the current work offset, where it is now (G10 L10); two presses
+    def _on_touch_z(self, button):
+        self.stat.poll()
+        tool = self._drill_tool()
+        if self.event != "drill" or tool is None or self._ready():
+            return
+        now = time.monotonic()
+        if self.touch_armed is None or now - self.touch_armed > 5:
+            self.touch_armed = now
+            self.status.set_text("Press TOUCH Z0 again within 5 s to set the Z offset of "
+                                 "T%d: its tip is at Z0 where it is now" % tool)
+            return
+        self.touch_armed = None
+        mode = self.stat.task_mode
+        # gmoccapy leaves the user tabs when the mode goes back to MANUAL
+        self._set_keep_user_tab(True)
+        self.cmd.mode(linuxcnc.MODE_MDI)
+        self.cmd.wait_complete()
+        for line in ("G10 L10 P%d Z0" % tool, "G43"):
+            self.cmd.mdi(line)
+            self.cmd.wait_complete()
+        if mode != linuxcnc.MODE_MDI:
+            self.cmd.mode(mode)
+            self.cmd.wait_complete()
+        self.status.set_text("T%d touched off: Z0 is at its tip" % tool)
+        self._schedule_path()
 
     # LOAD: the cycle is loaded in AUTO mode, cycle start runs it
     def _on_load(self, button):
@@ -1590,6 +1721,10 @@ class G7xCyclePanel:
         elif ev in ("taper", "arc"):
             rs = v["stock"] / 2
             p1, p2 = (v["zb"], v["xb"] / 2), (v["ze"], v["xe"] / 2)
+            if ev == "taper":
+                # the part outside the stock is not cut (clip_to_stock)
+                x1, z1, x2, z2 = clip_to_stock(v["stock"], v["xb"], v["zb"], v["xe"], v["ze"])
+                p1, p2 = (z1, x1 / 2), (z2, x2 / 2)
             if ev == "arc":
                 line = self._arc(p1, p2, v["r"], v["dir"] == 0)
             else:
