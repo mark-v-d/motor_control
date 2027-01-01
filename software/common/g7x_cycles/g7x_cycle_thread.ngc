@@ -5,6 +5,9 @@
 ;   #6 first cut depth (radius, 0 = 1/5 of the thread depth)
 ;   #7 spring passes  #8 0 = external, 1 = internal
 ;   #9 rpm  #10 clearance (radius)  #11 compound angle (deg)  #12 depth degression
+;   #13 extra depth (radius) that puts the pitch Ø in the middle of its tolerance
+;   #14 k = 1 / sin(half thread angle) - 1  #15 r0 = root radius the depth #5 is for:
+;   the loaded tool (nose radius r = #5410 / 2) goes k * (r0 - r) deeper than #5.
 o<g7x_cycle_thread> sub
 o<g7x_cycle_begin> call [#9] [0]
 #<dmode> = #<_value>
@@ -15,6 +18,10 @@ o10 if [#<d> LE 0]
     #<d> = [0.5413 * #4]
   o11 endif
 o10 endif
+#<d> = [#<d> + #14 * [#15 - #5410 / 2] + #13]
+o15 if [#<d> LE 0]
+  (abort, THREAD: the depth with this nose radius is not larger than 0)
+o15 endif
 #<j> = #6
 o12 if [#<j> LE 0]
   #<j> = [#<d> / 5]

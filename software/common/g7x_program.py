@@ -240,17 +240,7 @@ def _values(kind, v, n):
 def call_line(kind, vals):
     """o<g7x_cycle_...> call [..] of a cycle, as G7x_cycle writes it."""
     fmt = g7x_cycle.G7xCyclePanel._fmt
-    args = []
-    for a in EVENTS[kind]["args"]:
-        if a.startswith("@"):
-            x = float(a[1:])
-        elif a.startswith("!"):
-            x = 0 if vals[a[1:]] else 1     # choice 0 = on
-        elif a.endswith("+2"):
-            x = vals[a[:-2]] + 2
-        else:
-            x = vals[a]
-        args.append("[%s]" % fmt(x))
+    args = ["[%s]" % fmt(x) for x in g7x_cycle.sub_args(kind, vals)]
     return "o<%s> call %s" % (EVENTS[kind]["sub"], " ".join(args))
 
 

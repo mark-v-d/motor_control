@@ -239,6 +239,137 @@ def thread_values(spec, internal):
     d = spec["major"] - 2 * depth if internal else spec["major"]
     return dict(d=d, pitch=p, depth=depth, angle=angle)
 
+
+# Tolerance classes of metric threads (ISO 965-1), as (external, internal);
+# the THREAD choice "Tolerance" is an index into this list.
+THREAD_TOLS = [("6g", "6H"), ("6h", "6H"), ("4h", "5H"), ("6f", "6G"),
+               ("6e", "6G"), ("8g", "7H"), None]
+TOL_CHOICES = ["%s / %s" % t for t in THREAD_TOLS[:-1]] + ["None (basic size)"]
+
+# ISO 965-1: the diameter ranges of the pitch Ø tolerance, the grade factors
+_TD2_RANGES = [0.99, 1.4, 2.8, 5.6, 11.2, 22.4, 45.0, 90.0, 180.0, 355.0, 600.0]
+_GRADES = {3: 0.5, 4: 0.63, 5: 0.8, 6: 1.0, 7: 1.25, 8: 1.6, 9: 2.0}
+
+
+def thread_tolerance(cls, major, p):
+    """Limits in mm (on diameter) of a metric thread of tolerance class cls
+    ("6g", "6H", "5g6g"), from the ISO 965-1 formulas; the tables round
+    them to the µm.  Returns dict(internal, d2 = basic pitch Ø, lo/hi of
+    the pitch Ø, crest = "major" or "minor", crest_lo, crest_hi)."""
+    m = re.fullmatch(r"(\d)([a-hA-H])(?:(\d)([a-hA-H]))?", cls.strip())
+    if not m:
+        raise ValueError("Tolerance class '%s': use e.g. 6g or 6H" % cls)
+    g2, letter = int(m.group(1)), m.group(2)
+    gc = int(m.group(3)) if m.group(3) else g2
+    internal = letter.isupper()
+    # fundamental deviation in µm: es (external, negative) or EI (internal)
+    dev = {"e": -(50 + 11 * p), "f": -(30 + 11 * p), "g": -(15 + 11 * p), "h": 0.0,
+           "G": 15 + 11 * p, "H": 0.0}.get(letter)
+    if dev is None or (m.group(4) and m.group(4) != letter):
+        raise ValueError("Tolerance class '%s': the position must be e, f, g, h "
+                         "(external) or G, H (internal)" % cls)
+    if internal and not (4 <= g2 <= 8 and 4 <= gc <= 8):
+        raise ValueError("Tolerance class '%s': internal grades are 4 .. 8" % cls)
+    if not internal and not (3 <= g2 <= 9 and gc in (4, 6, 8)):
+        raise ValueError("Tolerance class '%s': external grades are 3 .. 9, "
+                         "and 4, 6 or 8 for the major Ø" % cls)
+    lo = max([r for r in _TD2_RANGES if r < major] or [_TD2_RANGES[0]])
+    hi = min([r for r in _TD2_RANGES if r >= major] or [_TD2_RANGES[-1]])
+    if hi <= lo:
+        lo, hi = _TD2_RANGES[-2], _TD2_RANGES[-1]
+    td2 = _GRADES[g2] * 90 * p ** 0.4 * math.sqrt(lo * hi) ** 0.1
+    d2 = major - 0.649519 * p
+    if internal:
+        td2 *= 1.32
+        td1 = 433 * p - 190 * p ** 1.22 if p < 1 else 230 * p ** 0.7
+        td1 *= _GRADES[gc]
+        d1 = major - 1.082532 * p
+        return dict(internal=True, d2=d2, lo=d2 + dev / 1000, hi=d2 + (dev + td2) / 1000,
+                    crest="minor", crest_lo=d1 + dev / 1000,
+                    crest_hi=d1 + (dev + td1) / 1000)
+    td = _GRADES[gc] * (180 * p ** (2.0 / 3) - 3.15 / math.sqrt(p))
+    return dict(internal=False, d2=d2, lo=d2 + (dev - td2) / 1000, hi=d2 + dev / 1000,
+                crest="major", crest_lo=major + (dev - td) / 1000, crest_hi=major + dev / 1000)
+
+
+def thread_cut(v, nose=None):
+    """What THREAD adds to its call: the extra depth per side that puts the
+    pitch Ø in the middle of the tolerance, and the nose radius terms:
+    the depth is for a tool with the standard root radius r0, a tool with
+    nose radius r goes k (r0 - r) deeper, k = 1 / sin(half angle) - 1.
+    Returns (dict(tolx, nosek, noser), info text); nose = the loaded tool's
+    nose radius or None, for the info only.  Raises ValueError."""
+    p = v["pitch"]
+    internal = v["type"] == 1
+    spec = None
+    if str(v.get("size", "")).strip():
+        spec, _err = thread_spec(v["size"])
+    form = spec["form"] if spec else "metric"
+    half = math.radians(27.5 if form == "bsp" else 30.0)
+    k = 1 / math.sin(half) - 1
+    if form == "bsp":
+        r0 = 0.137329 * p
+    else:
+        r0 = (0.108253 if internal else 0.144338) * p
+    tol = THREAD_TOLS[int(v.get("tol", 0))]
+    tolx, info = 0.0, []
+    if tol and form != "metric":
+        info.append("tolerance classes are for metric threads: basic size")
+    elif tol:
+        if spec:
+            major = spec["major"]
+        else:
+            major = v["d"] + 2 * 0.54127 * p if internal else v["d"]
+        t = thread_tolerance(tol[internal], major, p)
+        mid = (t["lo"] + t["hi"]) / 2
+        tolx = (mid - t["d2"]) / 2 if internal else (t["d2"] - mid) / 2
+        crest = "bore" if internal else "major"
+        tol_info = "%s: pitch Ø %.3f .. %.3f, %s Ø %.3f .. %.3f" % (
+            tol[internal], t["lo"], t["hi"], crest, t["crest_lo"], t["crest_hi"])
+    depth = v["depth"] if v["depth"] > 0 else (0.5413 if internal else 0.6134) * p
+    r = nose or 0.0
+    cut = depth + k * (r0 - r) + tolx
+    if cut <= 0:
+        raise ValueError("The thread depth with this nose radius is %.3f: "
+                         "check the depth and the tool" % cut)
+    # the pitch Ø the cut gives (for the thread micrometer): the sharp V of
+    # the tool lies k r beyond its tip; at the pitch Ø the groove is P / 2
+    # wide, P / (4 tan(half angle)) from that apex
+    y = p / (4 * math.tan(half))
+    if internal:
+        d2 = v["d"] + 2 * (cut + k * r) - 2 * y
+    else:
+        d2 = v["d"] - 2 * (cut + k * r) + 2 * y
+    info.insert(0, "expected pitch Ø %.3f" % d2)
+    if tol and form == "metric":
+        info.insert(1, tol_info)
+    if nose is None:
+        info.append("depth %.3f / side: no nose radius in the tool table, "
+                    "so to a sharp V" % cut)
+    else:
+        info.append("depth %.3f / side with nose radius %g" % (cut, r))
+        if r > r0 + 1e-9:
+            info.append("the nose is rounder than the root (r %.3f)" % r0)
+    return dict(tolx=round(tolx, 5), nosek=round(k, 6), noser=round(r0, 5)), "; ".join(info)
+
+
+def sub_args(event, vals):
+    """The arguments of o<sub> call for a cycle that is a subroutine."""
+    if event == "thread":
+        vals = dict(vals, **thread_cut(vals)[0])
+    args = []
+    for a in EVENTS[event]["args"]:
+        if a.startswith("@"):
+            x = float(a[1:])
+        elif a.startswith("!"):
+            x = 0 if vals[a[1:]] else 1     # choice 0 = on
+        elif a.endswith("+2"):
+            x = vals[a[:-2]] + 2
+        else:
+            x = vals[a]
+        args.append(x)
+    return args
+
 # ----------------------------------------------------------------------
 # Turn, Face, Taper and Arc use LinuxCNC's G71/G72 roughing cycles and the
 # G70 finishing cycle.  The profile is written as subroutine o100 in the
@@ -309,6 +440,7 @@ def check_sub(event, v):
             raise ValueError("Pitch must be larger than 0")
         if v["rpm"] <= 0:
             raise ValueError("Threading needs an RPM")
+        thread_cut(v)
 
 
 # The boxes that take ANG[a] (as in G7x_editor): event -> the keys
@@ -862,10 +994,11 @@ EVENTS = {
         ]),
     "thread": dict(
         title="THREAD", sub="g7x_cycle_thread",
-        help="G76 thread.  Pick or type a size to fill in Ø, pitch, depth\n"
-             "and angle, or leave it empty and enter them yourself.\n"
-             "Ø is the major Ø (external) or the bore Ø (internal).\n"
-             "Depth 0 = 0.6134 x pitch (ext) / 0.5413 x pitch (int).\n"
+        help="G76 thread.  Pick or type a size to fill in Ø, pitch, depth and angle,\n"
+             "or leave it empty and enter them yourself.  Ø is the major Ø (external)\n"
+             "or the bore Ø (internal).  Depth 0 = 0.6134 / 0.5413 x pitch (ext / int),\n"
+             "for the standard root radius: the cycle corrects it for the nose radius\n"
+             "(tool table) and cuts to the middle of the pitch Ø tolerance (ISO 965).\n"
              "First cut 0 = depth / 5.  The cycle starts a clearance before Z BEGIN.",
         fields=[
             ("type", "Thread", ["External", "Internal"], 0),
@@ -874,6 +1007,7 @@ EVENTS = {
             ("zb", "Z BEGIN", ZPOS, 0.0),
             ("ze", "Z END", ZPOS, -20.0),
             ("pitch", "Pitch", NUM, 1.5),
+            ("tol", "Tolerance (external / internal)", TOL_CHOICES, 0),
             ("depth", "Thread depth / side (0 = auto)", NUM, 0.9201),
             ("first", "First cut / side (0 = auto)", NUM, 0.0),
             ("spring", "Spring passes", NUM, 1.0),
@@ -883,7 +1017,7 @@ EVENTS = {
             ("degr", "Depth degression", NUM, 1.5),
         ],
         args=["d", "zb", "ze", "pitch", "depth", "first", "spring", "type",
-              "rpm", "clr", "angle", "degr"]),
+              "rpm", "clr", "angle", "degr", "tolx", "nosek", "noser"]),
     "drill": dict(
         title="DRILL", sub="g7x_cycle_drill",
         help="Drill on the centre line.  Peck 0 = drill in one go.\n"
@@ -1511,20 +1645,13 @@ class G7xCyclePanel:
             return g72_program(vals)
         check_sub(self.event, vals)
         line = self._mdi(vals)
+        if self.event == "thread":
+            info = thread_cut(vals, nose[0] if nose else None)[1]
+            return [line], line + "\n" + info
         return [line], line
 
     def _mdi(self, vals):
-        args = []
-        for a in EVENTS[self.event]["args"]:
-            if a.startswith("@"):
-                v = float(a[1:])
-            elif a.startswith("!"):
-                v = 0 if vals[a[1:]] else 1     # choice 0 = on
-            elif a.endswith("+2"):
-                v = vals[a[:-2]] + 2
-            else:
-                v = vals[a]
-            args.append("[%s]" % self._fmt(v))
+        args = ["[%s]" % self._fmt(v) for v in sub_args(self.event, vals)]
         return "o<%s> call %s" % (EVENTS[self.event]["sub"], " ".join(args))
 
     # ------------------------------------------------------------------
@@ -1542,6 +1669,7 @@ class G7xCyclePanel:
             # another tool: another nose radius and orientation
             self._drawn_tool = s.tool_in_spindle
             self._fix_allowance()
+            self._on_changed()      # THREAD shows the depth for this tool
             self._schedule_path()
             self.sketch.queue_draw()
         if (round(x, 4), round(z, 4)) != (round(self.pos[0], 4), round(self.pos[1], 4)):
