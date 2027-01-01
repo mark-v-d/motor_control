@@ -723,6 +723,9 @@ class G7xEditorPanel:
         self.cmd = linuxcnc.command()
         self.pos = (0.0, 0.0)          # current X Ø, Z in work coordinates
         self.loading = False           # filling in widgets, not the user
+        self._keep_text = False        # a mode typed in a box: keep its text
+        self._hint = None              # a note for the status line after an edit
+        self._saved_for_load = False   # LOAD saved the profile first
         self.armed = None              # (button, action, time) of a press to confirm
         self._job = None               # pending update of the preview
         self.contour = []              # G70 feed moves ((z, r), (z, r)) in mm
@@ -756,8 +759,9 @@ class G7xEditorPanel:
         # The row buttons are in gmoccapy's bottom button bar
         # (gmoccapy_user.py), so the hardware buttons below the screen work
         # for them: it pulses these pins.
-        # LOAD writes the program that runs the profile and loads it in
-        # AUTO mode; the bar greys LOAD out while ready is false.
+        # LOAD saves the profile if it has changes, writes the program that
+        # runs it and loads that in AUTO mode; the bar greys LOAD out while
+        # ready is false.
         self.ready = None
         self.switching = False         # going through MANUAL on the way to AUTO
         self.load_delay = max(0.5, 3 * g7x_cycle.G7xCyclePanel._display_cycle_time())
@@ -906,8 +910,81 @@ class G7xEditorPanel:
         e.set_width_chars(width)
         e.set_alignment(1.0)
         e.connect("changed", handler)
-        e.connect("activate", lambda w: w.get_toplevel().child_focus(Gtk.DirectionType.TAB_FORWARD))
+        e.connect("activate", self._on_activate)
         return e
+
+    def _on_activate(self, entry):
+        if entry in self._box_cycle():
+            self._focus_box(entry, 1)
+        else:
+            entry.get_toplevel().child_focus(Gtk.DirectionType.TAB_FORWARD)
+
+    def _box_cycle(self):
+        """The boxes of the selected row that Tab goes through."""
+        if self.sel == 0:
+            return [self.e_x, self.e_z]
+        boxes = [self.e_x, self.e_z]
+        if self.rows[self.sel]["g"] in (CW, CCW):
+            boxes.append(self.e_r)
+        return boxes + [self.e_c]
+
+    def _focus_box(self, entry, step):
+        boxes = self._box_cycle()
+        if entry in boxes:
+            boxes[(boxes.index(entry) + step) % len(boxes)].grab_focus()
+
+    # a letter typed first in a box switches its mode: U / X in the X box,
+    # W / Z in the Z box, A / C / N in the corner size box, G in any of
+    # them the move (G1, G2, G3).  Only as the
+    # first character (at the start, or over the selected text), so that
+    # expressions such as ROUND[..] or ABS[..] can still be typed after it.
+    KEY_MODES = {"x": {"u": 1, "x": 0}, "z": {"w": 1, "z": 0},
+                 "c": {"a": FILLET, "c": CHAMFER, "n": NONE}}
+
+    def _on_box_key(self, entry, event):
+        keyval = event.keyval
+        if keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_KP_Up, Gdk.KEY_KP_Down):
+            # the row above or below, its X box to type in
+            j = self.sel + (-1 if keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up) else 1)
+            if 0 <= j < len(self.rows):
+                self._select_row(j)
+                self.e_x.grab_focus()
+            return True
+        if keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab):
+            back = keyval == Gdk.KEY_ISO_Left_Tab or event.state & Gdk.ModifierType.SHIFT_MASK
+            self._focus_box(entry, -1 if back else 1)
+            return True
+        if event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK):
+            return False
+        box = {self.e_x: "x", self.e_z: "z", self.e_c: "c", self.e_r: "r"}.get(entry)
+        ch = chr(Gdk.keyval_to_unicode(keyval) or 0).lower()
+        if box is None or self.sel == 0 or (ch != "g" and ch not in self.KEY_MODES.get(box, {})):
+            return False
+        sel = entry.get_selection_bounds()
+        start = sel[0] if sel else entry.get_position()
+        if start != 0:
+            return False            # not the first character: type it
+        if ch == "g":
+            # G in any box of a move: G1 -> G2 -> G3 -> G1; the text stays
+            g = self.rows[self.sel]["g"]
+            self.c_move.set_active(LINE if g == CCW else g + 1)
+            return True
+        if sel:
+            entry.delete_text(sel[0], sel[1])
+        mode = self.KEY_MODES[box][ch]
+        row = self.rows[self.sel]
+        if box == "c":
+            if row["corner"] == NONE and mode != NONE:
+                row["c"] = ""       # the box was empty: a new size follows
+            self.c_corner.set_active(mode)
+        else:
+            # the text stays as typed: U5 is an increment of 5
+            self._keep_text = True
+            (self.c_xm if box == "x" else self.c_zm).set_active(mode)
+            self._keep_text = False
+        entry.grab_focus_without_selecting()
+        entry.set_position(-1)
+        return True
 
     def _build(self, root):
         root.set_spacing(6)
@@ -974,6 +1051,20 @@ class G7xEditorPanel:
             self.c_corner.append_text(t)
         self.c_corner.connect("changed", self._on_edit)
         self.e_c = self._entry(10, self._on_edit)
+        self.e_c.set_placeholder_text("A / C + size")
+        self.e_c.set_tooltip_text("Type A (fillet), C (chamfer) or N (none) first to "
+                                  "pick the corner, then its size")
+        self.e_x.set_tooltip_text("Type U first for an increment of the Ø, X for "
+                                  "an absolute Ø")
+        self.e_z.set_tooltip_text("Type W first for an increment, Z for an absolute Z")
+        self.e_r.set_tooltip_text("Arc radius")
+        for e in (self.e_x, self.e_z, self.e_r, self.e_c):
+            e.set_tooltip_text(e.get_tooltip_text() + ".  Type G first to switch "
+                               "between G1, G2 and G3")
+        # Tab and Enter go X -> Z -> (R of an arc) -> corner size -> X;
+        # Up and Down select the row above or below
+        for e in (self.e_x, self.e_z, self.e_r, self.e_c):
+            e.connect("key-press-event", self._on_box_key)
         self.l_row = self._label("", "help")
         grid.attach(self.l_row, 0, 0, 3, 1)
         # X or U (an increment of the Ø), Z or W (an increment)
@@ -1140,7 +1231,8 @@ class G7xEditorPanel:
         first = self.sel == 0
         loading, self.loading = self.loading, True
         self.e_r.set_sensitive(not first and row["g"] in (CW, CCW))
-        self.e_c.set_sensitive(not first and row["corner"] != NONE)
+        # open without a corner too, so that A or C can be typed in it
+        self.e_c.set_sensitive(not first)
         self.e_c.set_text(row["c"] if row["corner"] != NONE else "")
         self.loading = loading
 
@@ -1153,6 +1245,10 @@ class G7xEditorPanel:
         if it is not None:
             self.sel = model.get_path(it).get_indices()[0]
             self._fill_editor()
+            if self.view.is_focus():
+                # the user picked another row in the list: edit its X, once
+                # the list has finished with the click or key
+                GLib.idle_add(lambda: self.e_x.grab_focus() and False)
 
     def _on_edit(self, widget):
         if self.loading:
@@ -1179,7 +1275,7 @@ class G7xEditorPanel:
             except ValueError:
                 pts = None
             if (pts and row[axis].strip() and not _has_ang(row[axis])
-                    and mode != row.get(axis + "m", 0)):
+                    and mode != row.get(axis + "m", 0) and not self._keep_text):
                 value = pts[self.sel][axis] - (pts[self.sel - 1][axis] if mode == 1 else 0)
                 row[axis] = _n(round(value, 4))
                 self.loading = True
@@ -1194,10 +1290,15 @@ class G7xEditorPanel:
             row["r"] = widget.get_text()
         elif widget is self.e_c:
             row["c"] = widget.get_text()
+            if row["corner"] == NONE and row["c"].strip():
+                self._hint = "No corner: type A (fillet) or C (chamfer) in front of the size"
         it = self.store.get_iter(Gtk.TreePath(self.sel))
         for col, text in enumerate(self._row_texts(self.sel, row)):
             self.store.set_value(it, col, text)
         self._changed()
+        if self._hint and not self.status.get_text():
+            self.status.set_text(self._hint)
+        self._hint = None
 
     def _on_header(self, widget):
         if self.loading:
@@ -1256,6 +1357,7 @@ class G7xEditorPanel:
         rows = list(self.rows)
         rows.insert(self.sel + 1, new_row())
         self._edit_rows(rows, self.sel + 1)
+        self.e_x.grab_focus()
 
     def _on_insert(self, b):
         rows = list(self.rows)
@@ -1387,50 +1489,63 @@ class G7xEditorPanel:
         self._refresh_profiles()
         self.status.set_text("Opened %s" % self._path(q))
 
-    def _on_save(self, b):
+    def _save_target(self):
+        """(q, path, text) of SAVE: Q from its box.  Raises ValueError."""
         if not self.profile_dir:
-            self.status.set_text("No %s directory in SUBROUTINE_PATH" % PROFILE_DIR_NAME)
-            return
+            raise ValueError("No %s directory in SUBROUTINE_PATH" % PROFILE_DIR_NAME)
         try:
             q = int(self.e_q.get_text().strip())
             if q <= 0:
                 raise ValueError
         except ValueError:
-            self.status.set_text("Q must be a whole number larger than 0")
-            return
+            raise ValueError("Q must be a whole number larger than 0")
         self.q = q
-        try:
-            text = "\n".join(sub_lines(q, self.name, self.rows, self.check)) + "\n"
-        except ValueError as e:
-            self.status.set_text("Not saved: %s" % e)
-            return
+        text = "\n".join(sub_lines(q, self.name, self.rows, self.check)) + "\n"
+        return q, self._path(q), text
+
+    def _overwrites(self, q, path):
+        """True when saving as q replaces a file that is not the one opened."""
+        return os.path.exists(path) and (self.opened is None or self.opened[0] != q)
+
+    def _finish_check(self):
         if self._job:
             # the check of the last change has not run yet
             GLib.source_remove(self._job)
             self._run_check()
-        if self.preview_error and not self._confirmed(b, ("err", q)):
-            self._arm(b, ("err", q), "The check gave an error (%s): press SAVE again "
-                      "to save it anyway" % self.preview_error)
-            return
-        path = self._path(q)
-        if (os.path.exists(path) and (self.opened is None or self.opened[0] != q)
-                and not self._confirmed(b, ("over", q))):
-            self._arm(b, ("over", q), "%d.ngc already exists: press SAVE again to "
-                      "overwrite it" % q)
-            return
-        self._disarm()
+
+    def _write(self, q, path, text):
+        """Write the profile file; True when it was written."""
         try:
             with open(path + ".tmp", "w") as f:
                 f.write(text)
             os.replace(path + ".tmp", path)
         except OSError as e:
             self.status.set_text("Cannot write %s: %s" % (path, e))
-            return
+            return False
         self.opened = (q, text)
         self._refresh_profiles()
         self._save_state()
         self._update()
         self.status.set_text("Saved %s" % path)
+        return True
+
+    def _on_save(self, b):
+        try:
+            q, path, text = self._save_target()
+        except ValueError as e:
+            self.status.set_text("Not saved: %s" % e)
+            return
+        self._finish_check()
+        if self.preview_error and not self._confirmed(b, ("err", q)):
+            self._arm(b, ("err", q), "The check gave an error (%s): press SAVE again "
+                      "to save it anyway" % self.preview_error)
+            return
+        if self._overwrites(q, path) and not self._confirmed(b, ("over", q)):
+            self._arm(b, ("over", q), "%d.ngc already exists: press SAVE again to "
+                      "overwrite it" % q)
+            return
+        self._disarm()
+        self._write(q, path, text)
 
     def _on_delete(self, b):
         path = self._path(self.q)
@@ -1590,24 +1705,32 @@ class G7xEditorPanel:
         if err:
             self.status.set_text("Not loaded: %s" % err)
             return
-        if self._modified():
-            self.status.set_text("Not loaded: SAVE the profile first, the program "
-                                 "calls %d.ngc" % self.q)
-            return
+        # the program calls <Q>.ngc: save the profile first when it has
+        # changes.  One second press confirms everything: a check error and
+        # overwriting another file.
+        save = self._modified()
         try:
+            if save:
+                q, spath, text = self._save_target()
             pts = resolve(self.rows)
             lines = program_lines(self.q, self.name, pts, self._cut(), self._wcs())
         except ValueError as e:
             self.status.set_text("Not loaded: %s" % e)
             return
-        if self._job:
-            GLib.source_remove(self._job)
-            self._run_check()
-        if self.preview_error and not self._confirmed(None, ("load", self.q)):
-            self._arm(None, ("load", self.q), "The check gave an error (%s): press LOAD "
-                      "again to load it anyway" % self.preview_error)
+        self._finish_check()
+        doubts = []
+        if self.preview_error:
+            doubts.append("the check gave an error (%s)" % self.preview_error)
+        if save and self._overwrites(q, spath):
+            doubts.append("saving overwrites %d.ngc" % q)
+        if doubts and not self._confirmed(None, ("load", self.q)):
+            self._arm(None, ("load", self.q), "%s: press LOAD again to %sload it anyway"
+                      % ("; ".join(doubts).capitalize(), "save and " if save else ""))
             return
         self._disarm()
+        if save and not self._write(q, spath, text):
+            return
+        self._saved_for_load = save
         # the name that is not loaded now, so gmoccapy reloads its preview
         path = LOAD_FILES[1] if self.stat.file == LOAD_FILES[0] else LOAD_FILES[0]
         try:
@@ -1633,7 +1756,8 @@ class G7xEditorPanel:
         self.cmd.mode(linuxcnc.MODE_AUTO)
         self.cmd.wait_complete()
         self.cmd.program_open(path)
-        self.status.set_text("Profile %d loaded: cycle start runs it" % self.q)
+        self.status.set_text("Profile %d %sloaded: cycle start runs it"
+                             % (self.q, "saved and " if self._saved_for_load else ""))
         return False
 
     # ------------------------------------------------------------------
