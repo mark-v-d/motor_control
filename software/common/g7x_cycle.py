@@ -783,7 +783,9 @@ EVENTS = {
              "X BEGIN is the stock Ø, X END is usually 0.\n"
              "D is left across the passes (on Ø with G71, on faces with G72),\n"
              "E on the walls the passes run into; empty E leaves D there too.\n"
-             "Nose radius comp (finish pass) uses R and Q of the loaded tool.",
+             "Nose radius comp (finish pass) uses R and Q of the loaded tool.\n"
+             "SET Z0 in the bar below makes Z0 of the work offset where the\n"
+             "tool is now (after the facing, or touch the face first).",
         fields=[
             ("xb", "X BEGIN  Ø", XPOS, 42.0),
             ("zb", "Z BEGIN  stock face", ZPOS, 1.0),
@@ -1001,6 +1003,62 @@ if gcode is not None:
             return lambda *args, **kw: None
 
 
+
+# Load bars: (HAL pin, name, full scale, unit, green up to, yellow up to),
+# the pins and scales of the Axis_load (axis_load2.glade) and Spindle_load
+# (spindle_load.glade) panels, which the user tabs cover.
+LOADS = [
+    ("axis_load2.load_x", "X", 6.0, "A", 0.70, 0.85),
+    ("axis_load2.load_z", "Z", 6.0, "A", 0.70, 0.85),
+    ("spindle_load.spindle_current", "S", 100.0, "%", 0.80, 0.90),
+]
+
+
+class LoadBar(Gtk.DrawingArea):
+    """A horizontal bar with the value in it: green, yellow above the first
+    border, red above the second, as the HAL_HBar of the load panels."""
+
+    def __init__(self, name, full, unit, green, yellow):
+        Gtk.DrawingArea.__init__(self)
+        self.name, self.full, self.unit = name, full, unit
+        self.green, self.yellow = green, yellow
+        self.value = None
+        self.set_size_request(120, 24)
+        self.connect("draw", self._draw)
+
+    def set_value(self, value):
+        if value is not None:
+            value = round(value, 1)
+        if value != self.value:
+            self.value = value
+            self.queue_draw()
+
+    def _draw(self, widget, cr):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        cr.set_source_rgb(0.5, 0.5, 0.5)
+        cr.rectangle(0, 0, w, h)
+        cr.fill()
+        if self.value is None:
+            text = "%s  -" % self.name
+        else:
+            frac = max(0.0, min(abs(self.value) / self.full, 1.0))
+            if frac > self.yellow:
+                cr.set_source_rgb(1.0, 0.0, 0.0)
+            elif frac > self.green:
+                cr.set_source_rgb(1.0, 1.0, 0.0)
+            else:
+                cr.set_source_rgb(0.2, 0.7, 0.2)
+            cr.rectangle(0, 0, w * frac, h)
+            cr.fill()
+            text = "%s  %.1f %s" % (self.name, self.value, self.unit)
+        cr.set_source_rgb(0.0, 0.0, 0.0)
+        cr.select_font_face("monospace", 0, 1)
+        cr.set_font_size(h * 0.6)
+        ext = cr.text_extents(text)
+        cr.move_to(6, (h - ext.height) / 2 - ext.y_bearing)
+        cr.show_text(text)
+        return False
+
 class G7xCyclePanel:
     def __init__(self, halcomp, builder, useropts):
         self.builder = builder
@@ -1039,6 +1097,9 @@ class G7xCyclePanel:
         # TOUCH Z0 of DRILL, in the bar too: shown while touch-z-ok is true
         # (DRILL, a tool of orientation 7 loaded, the machine ready)
         self.touch_z_ok = halcomp.newpin("touch-z-ok", hal.Type.BOOL, hal.Dir.OUT)
+        # the same button is SET Z0 of FACE: the bar shows that label while
+        # set-z0 is true
+        self.set_z0 = halcomp.newpin("set-z0", hal.Type.BOOL, hal.Dir.OUT)
         self.touch_armed = None    # time of the first press of TOUCH Z0
         for name, handler in (("load", self._on_load), ("go", self._on_go),
                               ("stop", self._on_stop), ("touch-z", self._on_touch_z)):
@@ -1168,6 +1229,15 @@ class G7xCyclePanel:
         dro.attach(self.dro_info, 0, 1, 2, 1)
         right.pack_start(dro, False, False, 0)
 
+        # drive loads, from the pins the Axis_load and Spindle_load panels show
+        loads = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.load_bars = []
+        for spec in LOADS:
+            bar = LoadBar(*spec[1:])
+            self.load_bars.append((spec[0], bar))
+            loads.pack_start(bar, True, True, 0)
+        right.pack_start(loads, False, False, 0)
+
         self.sketch = Gtk.DrawingArea()
         self.sketch.set_size_request(360, 220)
         self.sketch.connect("draw", self._on_draw)
@@ -1197,6 +1267,7 @@ class G7xCyclePanel:
 
     def _select(self, ev):
         self.event = ev
+        self.touch_armed = None     # a first press of TOUCH / SET Z0 is for one event
         if not self.event_buttons[ev].get_active():
             self.event_buttons[ev].set_active(True)
         spec = EVENTS[ev]
@@ -1478,8 +1549,18 @@ class G7xCyclePanel:
             self.sketch.queue_draw()
         self.dro_x.set_text("X Ø %9.3f" % x)
         self.dro_z.set_text("Z %9.3f" % z)
-        rpm = s.spindle[0]["speed"] if s.spindle else 0
+        # the measured speed (rps on spindle.0.speed-in), not the S word,
+        # which is the RPM limit with CSS
+        try:
+            rpm = abs(float(hal.get_value("spindle.0.speed-in"))) * 60
+        except (RuntimeError, TypeError, ValueError):
+            rpm = abs(s.spindle[0]["speed"]) if s.spindle else 0
         self.dro_info.set_text("T%d   S %.0f rpm   %s" % (s.tool_in_spindle, rpm, self._state_text()))
+        for pin, bar in self.load_bars:
+            try:
+                bar.set_value(float(hal.get_value(pin)))
+            except (RuntimeError, TypeError, ValueError):
+                bar.set_value(None)     # no such pin in this configuration
 
         running = s.interp_state != linuxcnc.INTERP_IDLE
         if (running or bool(self.pending)) != getattr(self, "_was_running", False):
@@ -1490,9 +1571,10 @@ class G7xCyclePanel:
             self._start_pending()
         if self.to_manual:
             self._check_to_manual()
-        self.touch_z_ok.set(self.event == "drill" and self._drill_tool() is not None
-                            and not running and not self.pending and not self.switching
-                            and self._ready() is None)
+        idle = not running and not self.pending and not self.switching and self._ready() is None
+        self.set_z0.set(self.event == "face")
+        self.touch_z_ok.set(idle and (self.event == "face" or
+                                      self.event == "drill" and self._drill_tool() is not None))
         self.ready.set(not running and not self.pending and not self.switching
                        and self._ready() is None)
         return True
@@ -1540,16 +1622,27 @@ class G7xCyclePanel:
 
     # TOUCH Z0: the Z offset of the loaded drill such that its tip is at Z0
     # in the current work offset, where it is now (G10 L10); two presses
+    # SET Z0 of FACE (the same button): Z0 of the current work offset where
+    # the tool is now (G10 L20 P0); two presses
     def _on_touch_z(self, button):
         self.stat.poll()
-        tool = self._drill_tool()
-        if self.event != "drill" or tool is None or self._ready():
+        if self._ready():
             return
+        if self.event == "face":
+            name, lines = "SET Z0", ["G10 L20 P0 Z0"]
+            ask = "to make Z0 of the work offset where the tool is now"
+            done = "Z0 of the work offset is where the tool is now"
+        else:
+            tool = self._drill_tool()
+            if self.event != "drill" or tool is None:
+                return
+            name, lines = "TOUCH Z0", ["G10 L10 P%d Z0" % tool, "G43"]
+            ask = "to set the Z offset of T%d: its tip is at Z0 where it is now" % tool
+            done = "T%d touched off: Z0 is at its tip" % tool
         now = time.monotonic()
         if self.touch_armed is None or now - self.touch_armed > 5:
             self.touch_armed = now
-            self.status.set_text("Press TOUCH Z0 again within 5 s to set the Z offset of "
-                                 "T%d: its tip is at Z0 where it is now" % tool)
+            self.status.set_text("Press %s again within 5 s %s" % (name, ask))
             return
         self.touch_armed = None
         mode = self.stat.task_mode
@@ -1557,13 +1650,13 @@ class G7xCyclePanel:
         self._set_keep_user_tab(True)
         self.cmd.mode(linuxcnc.MODE_MDI)
         self.cmd.wait_complete()
-        for line in ("G10 L10 P%d Z0" % tool, "G43"):
+        for line in lines:
             self.cmd.mdi(line)
             self.cmd.wait_complete()
         if mode != linuxcnc.MODE_MDI:
             self.cmd.mode(mode)
             self.cmd.wait_complete()
-        self.status.set_text("T%d touched off: Z0 is at its tip" % tool)
+        self.status.set_text(done)
         self._schedule_path()
 
     # LOAD: the cycle is loaded in AUTO mode, cycle start runs it

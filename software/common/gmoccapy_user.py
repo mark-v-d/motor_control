@@ -35,7 +35,8 @@ self.widgets.hal_status.connect("mode-manual", _g7x_keep_user_tab)
 #  - G7x_cycle: LOAD / GO / STOP pulse g7x_cycle.load / go / stop; LOAD and
 #    GO follow g7x_cycle.ready.  The slots match the AUTO bar: LOAD 0,
 #    GO 2 (run), STOP 3.  TOUCH Z0 (slot 9, g7x_cycle.touch-z) is shown
-#    only while g7x_cycle.touch-z-ok is true: DRILL with a drill loaded.
+#    only while g7x_cycle.touch-z-ok is true: DRILL with a drill loaded,
+#    or FACE, where it is labelled SET Z0 (g7x_cycle.set-z0).
 #  - G7x_editor: LOAD (slot 0, as in G7x_cycle) and from slot 2 the row
 #    buttons, pins
 #    g7x_editor.load / add / insert / remove / up / down / reverse; LOAD
@@ -138,6 +139,9 @@ def _g7x_setup(gui=self, hal=_g7x_hal, Gtk=_g7x_Gtk, GLib=_g7x_GLib):
         touch = ready("g7x_cycle.touch-z-ok")
         cycle["touch-z"].set_opacity(1.0 if touch else 0.0)
         cycle["touch-z"].set_sensitive(touch)
+        text = "SET Z0" if ready("g7x_cycle.set-z0") else "TOUCH Z0"
+        if cycle["touch-z"].get_child().get_text() != text:
+            cycle["touch-z"].get_child().set_markup("<b>%s</b>" % text)
         editor["load"].set_sensitive(ready("g7x_editor.ready"))
         program["load"].set_sensitive(ready("g7x_program.ready"))
         return True
